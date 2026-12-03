@@ -46,7 +46,7 @@ def test_regression_rsna_12bit_hu_and_preprocessing():
     assert np.allclose(disp_rgb[..., 1], 0.3, atol=1e-4)
     assert np.allclose(disp_rgb[..., 2], 0.3, atol=1e-4)
 
-    expected_c0 = (0.5 - cfg["mean"][0]) / cfg["std"][0]
+    expected_c0 = (np.uint8(0.5 * 255.0) / 255.0 - cfg["mean"][0]) / cfg["std"][0]
     assert np.allclose(tensor_chw[0], expected_c0, atol=1e-4)
 
 
