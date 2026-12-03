@@ -112,6 +112,12 @@ button[data-testid="stExpandSidebarButton"] {
     border-radius: var(--radius-sm);
     background: var(--bg-elevated);
     border: 1px solid var(--accent-teal);
+    margin-bottom: 6px;
+}
+
+.crania-series-item.inactive {
+    border: 1px solid var(--border-subtle);
+    opacity: 0.78;
 }
 
 .crania-series-thumb {
@@ -278,6 +284,12 @@ button[data-testid="stExpandSidebarButton"] {
     margin-bottom: 8px;
 }
 
+.urgency-badge.unassessable {
+    background: rgba(148, 163, 184, 0.14);
+    color: #cbd5e1;
+    border: 1px solid rgba(148, 163, 184, 0.45);
+}
+
 .urgency-badge.normal {
     background: var(--status-normal-bg);
     color: var(--status-normal);
@@ -300,6 +312,15 @@ button[data-testid="stExpandSidebarButton"] {
     font-size: 0.79rem;
     color: var(--text-primary);
     line-height: 1.45;
+}
+
+.urgency-heuristic-note {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px solid rgba(30, 42, 49, 0.65);
+    line-height: 1.35;
 }
 
 /* Top-3 Thumbnail Cards */
