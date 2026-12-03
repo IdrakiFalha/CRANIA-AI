@@ -1,0 +1,23 @@
+# Python & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Patient / test medical data (NEVER commit)
+*.zip
+*.dcm
+*.dicom
+data/
+sample_data/
+parity_data/
+*CRANIA_PARITY_DIR*
+*.csv
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.agents/

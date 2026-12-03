@@ -1,0 +1,34 @@
+{
+ "task": "ekstravasasi aktif (1 keluaran)",
+ "arch": "efficientnet_b0",
+ "img_size": 320,
+ "threshold_slice": 1.7366719475830905e-05,
+ "threshold_pasien_top3mean": 0.028855793178081512,
+ "target_sens_val": 0.85,
+ "mean": [
+  0.485,
+  0.456,
+  0.406
+ ],
+ "std": [
+  0.229,
+  0.224,
+  0.225
+ ],
+ "windows": {
+  "soft_tissue": [
+   40,
+   400
+  ],
+  "organ_kontras": [
+   80,
+   200
+  ],
+  "terang": [
+   300,
+   1500
+  ]
+ },
+ "flip_horizontal": false,
+ "run": "model_ratic_v2b"
+}
