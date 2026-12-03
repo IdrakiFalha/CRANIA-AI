@@ -4,6 +4,8 @@ and normalization strictly according to the model configurations.
 """
 
 import io
+import re
+import zipfile
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -173,3 +175,126 @@ def preprocess_standard_image(
 
     warning = ""
     return tensor_chw, display_img, warning
+
+
+def unpack_and_group_series(
+    file_items: List[Tuple[str, bytes]],
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Unpack uploaded (.dcm/.dicom/.zip/.png/.jpg/.jpeg) bytes purely in memory
+    and group slices by SeriesInstanceUID so distinct series are never mixed.
+
+    Returns:
+        (series_groups, warnings)
+        Each item in series_groups is a dict:
+            {
+                "series_uid": str,
+                "slices": List[Dict[str, Any]],  # sorted along z-axis / instance
+                "n_slices": int,
+                "is_dicom_series": bool,
+            }
+        Sorted descending by slice count (default series = largest slice count).
+    """
+    raw_slices: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+
+    def _ingest_single(filename: str, content: bytes, fallback_idx: int) -> bool:
+        fn_lower = filename.lower()
+        digits = re.findall(r"\d+", filename)
+        seq_sort = float(digits[-1]) if digits else float(fallback_idx)
+
+        if fn_lower.endswith((".png", ".jpg", ".jpeg")):
+            try:
+                Image.open(io.BytesIO(content)).verify()
+                raw_slices.append({
+                    "is_dicom": False,
+                    "raw_bytes": content,
+                    "metadata": {
+                        "Modality": "Preprocessed PNG",
+                        "SeriesInstanceUID": "NON_DICOM_IMAGE_SERIES",
+                    },
+                    "sort_key": seq_sort,
+                    "filename": filename,
+                })
+                return True
+            except Exception:
+                return False
+
+        try:
+            dcm = read_dicom_bytes(content)
+            # Ensure pixel_array is readable as valid DICOM image
+            hu = dicom_to_hu(dcm)
+            meta = extract_dicom_metadata(dcm)
+            sort_key = get_slice_sort_key(dcm)
+            raw_slices.append({
+                "is_dicom": True,
+                "hu": hu,
+                "metadata": meta,
+                "sort_key": sort_key,
+                "filename": filename,
+            })
+            return True
+        except Exception:
+            try:
+                Image.open(io.BytesIO(content)).verify()
+                raw_slices.append({
+                    "is_dicom": False,
+                    "raw_bytes": content,
+                    "metadata": {
+                        "Modality": "Preprocessed Image",
+                        "SeriesInstanceUID": "NON_DICOM_IMAGE_SERIES",
+                    },
+                    "sort_key": seq_sort,
+                    "filename": filename,
+                })
+                return True
+            except Exception:
+                return False
+
+    for file_name, file_bytes in file_items:
+        lower_name = file_name.lower()
+        if lower_name.endswith(".zip"):
+            try:
+                with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+                    members = [
+                        fn for fn in zf.namelist()
+                        if not fn.startswith("__MACOSX") and not fn.endswith("/")
+                    ]
+                    for idx, member in enumerate(members):
+                        _ingest_single(member, zf.read(member), idx)
+            except Exception as e:
+                warnings.append(f"Gagal mengekstrak berkas ZIP {file_name}: {e}")
+        else:
+            ok = _ingest_single(file_name, file_bytes, len(raw_slices))
+            if not ok:
+                warnings.append(f"Berkas {file_name} bukan format DICOM atau citra yang valid.")
+
+    # Group by SeriesInstanceUID preserving discovery order for tie-breaking
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    discovery_order: List[str] = []
+    for item in raw_slices:
+        uid = str(item["metadata"].get("SeriesInstanceUID") or "UNKNOWN_SERIES")
+        if uid not in grouped:
+            grouped[uid] = []
+            discovery_order.append(uid)
+        grouped[uid].append(item)
+
+    series_groups: List[Dict[str, Any]] = []
+    for order_idx, uid in enumerate(discovery_order):
+        s_list = grouped[uid]
+        s_list.sort(key=lambda s: s["sort_key"])
+        series_groups.append({
+            "series_uid": uid,
+            "slices": s_list,
+            "n_slices": len(s_list),
+            "is_dicom_series": any(s["is_dicom"] for s in s_list),
+            "_order": order_idx,
+        })
+
+    # Default series = largest slice count (ties broken by discovery order)
+    series_groups.sort(key=lambda g: (-g["n_slices"], g["_order"]))
+    for idx, grp in enumerate(series_groups):
+        grp.pop("_order", None)
+        grp["series_index"] = idx
+
+    return series_groups, warnings
+

@@ -1,12 +1,11 @@
 """CRANIA-AI: Cranial Radiological Analysis for Neuro-hemorrhage Identification using AI.
-Supports Intracranial Hemorrhage (ICH) triage and Grad-CAM spatial localization on Head CT.
+Head CT Intracranial Hemorrhage (ICH) triage and Grad-CAM spatial localization console.
 """
 
 import base64
+import hashlib
 import io
-import re
-import zipfile
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
 import cv2
 import numpy as np
@@ -15,20 +14,11 @@ import torch
 from PIL import Image
 
 from src.dicom_viewer import render_client_dicom_viewer
-from src.gradcam import GradCAM, draw_surgical_target, overlay_gradcam
+from src.gradcam import GradCAM, render_slice_overlay_layer, select_head_gradcam_class
 from src.i18n import APP_EXPANSION, APP_NAME, t
-from src.inference import aggregate_head_results, run_batch_inference
+from src.inference import DEFAULT_MIN_RUN, aggregate_head_results, analyze_head_series
 from src.model_loader import load_head_model
-from src.preprocess import (
-    apply_window,
-    dicom_to_hu,
-    extract_dicom_metadata,
-    get_slice_sort_key,
-    preprocess_hu_volume_slice,
-    preprocess_standard_image,
-    read_dicom_bytes,
-)
-from src.router import detect_modality
+from src.preprocess import apply_window, unpack_and_group_series
 from src.ui_components import (
     compute_urgency,
     create_slice_timeline_chart,
@@ -72,7 +62,7 @@ def img_to_b64(img_array: np.ndarray, fmt: str = "PNG") -> str:
 
 
 def build_raw_display_image(slice_item: Dict[str, Any], target_size: int = 224) -> np.ndarray:
-    """Build raw RGB [0, 1] visualization image without invoking any model or config."""
+    """Build raw RGB [0, 1] preview/display image without invoking any model."""
     if slice_item["is_dicom"]:
         brain = apply_window(slice_item["hu"], 40.0, 80.0)
         if brain.shape[0] != target_size or brain.shape[1] != target_size:
@@ -85,128 +75,35 @@ def build_raw_display_image(slice_item: Dict[str, Any], target_size: int = 224) 
 
 
 # ---------------------------------------------------------
-# Helper: Process Uploaded Files in Memory (Zero Disk Write)
-# ---------------------------------------------------------
-def process_uploaded_files(uploaded_files) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """Unpack raw uploaded files or ZIP archives entirely in memory."""
-    slices_data: List[Dict[str, Any]] = []
-    warnings: List[str] = []
-
-    for file in uploaded_files:
-        name = file.name.lower()
-        file_bytes = file.read()
-
-        if name.endswith(".zip"):
-            try:
-                with zipfile.ZipFile(io.BytesIO(file_bytes)) as z:
-                    file_list = [
-                        fn for fn in z.namelist()
-                        if not fn.startswith("__MACOSX") and not fn.endswith("/")
-                    ]
-                    for idx, filename in enumerate(file_list):
-                        inner_bytes = z.read(filename)
-                        fn_lower = filename.lower()
-                        digits = re.findall(r"\d+", filename)
-                        seq_sort = float(digits[-1]) if digits else float(idx)
-
-                        if fn_lower.endswith((".png", ".jpg", ".jpeg")):
-                            slices_data.append({
-                                "is_dicom": False,
-                                "raw_bytes": inner_bytes,
-                                "metadata": {
-                                    "Modality": "Preprocessed PNG",
-                                },
-                                "sort_key": seq_sort,
-                                "filename": filename,
-                            })
-                        else:
-                            try:
-                                dcm = read_dicom_bytes(inner_bytes)
-                                meta = extract_dicom_metadata(dcm)
-                                sort_key = get_slice_sort_key(dcm)
-                                hu = dicom_to_hu(dcm)
-                                slices_data.append({
-                                    "is_dicom": True,
-                                    "hu": hu,
-                                    "metadata": meta,
-                                    "sort_key": sort_key,
-                                    "filename": filename,
-                                })
-                            except Exception:
-                                try:
-                                    Image.open(io.BytesIO(inner_bytes))
-                                    slices_data.append({
-                                        "is_dicom": False,
-                                        "raw_bytes": inner_bytes,
-                                        "metadata": {"Modality": "Preprocessed Image"},
-                                        "sort_key": seq_sort,
-                                        "filename": filename,
-                                    })
-                                except Exception:
-                                    pass
-            except Exception as e:
-                warnings.append(f"Gagal mengekstrak berkas ZIP {file.name}: {e}")
-
-        elif name.endswith((".png", ".jpg", ".jpeg")):
-            digits = re.findall(r"\d+", file.name)
-            seq_sort = float(digits[-1]) if digits else float(len(slices_data))
-            slices_data.append({
-                "is_dicom": False,
-                "raw_bytes": file_bytes,
-                "metadata": {
-                    "Modality": "Preprocessed PNG",
-                },
-                "sort_key": seq_sort,
-                "filename": file.name,
-            })
-        else:
-            try:
-                dcm = read_dicom_bytes(file_bytes)
-                meta = extract_dicom_metadata(dcm)
-                sort_key = get_slice_sort_key(dcm)
-                hu = dicom_to_hu(dcm)
-                slices_data.append({
-                    "is_dicom": True,
-                    "hu": hu,
-                    "metadata": meta,
-                    "sort_key": sort_key,
-                    "filename": file.name,
-                })
-            except Exception:
-                try:
-                    Image.open(io.BytesIO(file_bytes))
-                    slices_data.append({
-                        "is_dicom": False,
-                        "raw_bytes": file_bytes,
-                        "metadata": {"Modality": "Preprocessed Image"},
-                        "sort_key": float(len(slices_data)),
-                        "filename": file.name,
-                    })
-                except Exception:
-                    warnings.append(f"Berkas {file.name} bukan format DICOM atau citra yang valid.")
-
-    slices_data.sort(key=lambda s: s["sort_key"])
-    return slices_data, warnings
-
-
-# ---------------------------------------------------------
 # Session State Initialization
 # ---------------------------------------------------------
 if "selected_slice_idx" not in st.session_state:
     st.session_state.selected_slice_idx = 0
+if "py_sync_seq" not in st.session_state:
+    st.session_state.py_sync_seq = 0
+if "last_client_nonce" not in st.session_state:
+    st.session_state.last_client_nonce = None
 if "head_mode" not in st.session_state:
     st.session_state.head_mode = "triase"
 if "min_pos_slices" not in st.session_state:
-    st.session_state.min_pos_slices = 2
+    st.session_state.min_pos_slices = DEFAULT_MIN_RUN
 if "lang" not in st.session_state:
     st.session_state.lang = "id"
 if "left_panel_open" not in st.session_state:
     st.session_state.left_panel_open = True
+if "active_series_idx" not in st.session_state:
+    st.session_state.active_series_idx = 0
+if "last_upload_sig" not in st.session_state:
+    st.session_state.last_upload_sig = ""
+if "last_series_identity" not in st.session_state:
+    st.session_state.last_series_identity = ""
+if "active_analysis_cache" not in st.session_state:
+    st.session_state.active_analysis_cache = {}
 
 lang = st.session_state.lang
 
 # ---------------------------------------------------------
-# Top Bar: Brand | Language | Help | Settings
+# Top Bar: Brand | Expansion | Language | Help | Settings
 # ---------------------------------------------------------
 tb_brand, tb_spacer, tb_lang, tb_help, tb_cfg = st.columns(
     [2.8, 1.8, 0.9, 0.9, 1.0],
@@ -270,6 +167,8 @@ with tb_cfg:
             help=t(lang, "min_run_help"),
             key="settings_min_run_slider",
         )
+        if st.session_state.min_pos_slices != DEFAULT_MIN_RUN:
+            st.warning(t(lang, "min_run_nondefault_note", val=st.session_state.min_pos_slices))
 
 # ---------------------------------------------------------
 # 3-Zone Main Workspace
@@ -303,16 +202,28 @@ if col_left is not None:
 else:
     uploaded_files = st.session_state.get("main_file_uploader")
 
-slices_data: List[Dict[str, Any]] = []
+series_groups: List[Dict[str, Any]] = []
 warnings: List[str] = []
+upload_sig = ""
+
 if uploaded_files:
-    slices_data, warnings = process_uploaded_files(uploaded_files)
+    file_items = []
+    hasher = hashlib.sha256()
+    for uf in uploaded_files:
+        raw_b = uf.getvalue()
+        file_items.append((uf.name, raw_b))
+        hasher.update(uf.name.encode("utf-8", errors="ignore"))
+        hasher.update(len(raw_b).to_bytes(8, "little"))
+        hasher.update(raw_b[:256])
+    upload_sig = hasher.hexdigest()[:16]
+    series_groups, warnings = unpack_and_group_series(file_items)
 
 for w in warnings:
     st.warning(w)
 
 # Empty State (Before Upload)
-if not slices_data:
+if not series_groups:
+    st.session_state.active_analysis_cache = {}
     with col_center:
         if not st.session_state.left_panel_open:
             if st.button(t(lang, "expand_left"), icon=":material/left_panel_open:", key="btn_expand_left_empty"):
@@ -338,17 +249,70 @@ if not slices_data:
     st.markdown(f'<div class="crania-footer">{t(lang, "disclaimer")}</div>', unsafe_allow_html=True)
     st.stop()
 
-# ---------------------------------------------------------
-# Active Scan Routing (Head-Only Guard)
-# ---------------------------------------------------------
-sample_meta = slices_data[0]["metadata"]
-auto_modality, router_reason, _ = detect_modality(sample_meta)
-modality_tag = "CT · KEPALA (ICH)" if auto_modality != "non_kepala" else "NON-KEPALA"
+# Reset to largest series (index 0) on a new upload
+if upload_sig != st.session_state.last_upload_sig:
+    st.session_state.last_upload_sig = upload_sig
+    st.session_state.active_series_idx = 0
+    st.session_state.selected_slice_idx = 0
+    st.session_state.py_sync_seq += 1
+    st.session_state.last_client_nonce = None
+    st.session_state.active_analysis_cache = {}
+
+if st.session_state.active_series_idx >= len(series_groups):
+    st.session_state.active_series_idx = 0
+
+# Build anonymous series summaries & selector for multi-series ZIPs
+series_summaries = []
+for idx, grp in enumerate(series_groups):
+    preview_arr = build_raw_display_image(grp["slices"][0], target_size=64)
+    series_summaries.append({
+        "label": t(lang, "series_item_label", idx=idx + 1),
+        "n_slices": grp["n_slices"],
+        "thumb_b64": img_to_b64((preview_arr * 255).astype(np.uint8), fmt="JPEG"),
+    })
+
+if col_left is not None and len(series_groups) > 1:
+    with col_left:
+        series_options = [
+            f"{s['label']} · {s['n_slices']} slice" for s in series_summaries
+        ]
+        chosen_series_str = st.selectbox(
+            t(lang, "series_selector_label"),
+            options=series_options,
+            index=st.session_state.active_series_idx,
+            key=f"series_selector_{upload_sig}",
+        )
+        chosen_idx = series_options.index(chosen_series_str)
+        if chosen_idx != st.session_state.active_series_idx:
+            st.session_state.active_series_idx = chosen_idx
+            st.session_state.selected_slice_idx = 0
+            st.session_state.py_sync_seq += 1
+            st.session_state.last_client_nonce = None
+            st.session_state.active_analysis_cache = {}
+            st.rerun()
+
+active_grp = series_groups[st.session_state.active_series_idx]
+slices_data = active_grp["slices"]
+active_series_label = (
+    series_summaries[st.session_state.active_series_idx]["label"]
+    if len(series_groups) > 1
+    else t(lang, "series_anon_label")
+)
+
+# Clean state reset whenever active series identity changes
+series_identity = f"{upload_sig}::{active_grp['series_uid']}::{st.session_state.active_series_idx}"
+if series_identity != st.session_state.last_series_identity:
+    st.session_state.last_series_identity = series_identity
+    st.session_state.selected_slice_idx = 0
+    st.session_state.py_sync_seq += 1
+    st.session_state.last_client_nonce = None
+    st.session_state.active_analysis_cache = {}
 
 if st.session_state.selected_slice_idx >= len(slices_data):
     st.session_state.selected_slice_idx = 0
 curr_slice_idx = st.session_state.selected_slice_idx
 
+sample_meta = slices_data[0]["metadata"]
 kvp_val = sample_meta.get("KVP", "N/A")
 ma_val = sample_meta.get("XRayTubeCurrent", "N/A")
 spacing_raw = sample_meta.get("PixelSpacing", ["0.48", "0.48"])
@@ -358,14 +322,51 @@ try:
 except Exception:
     fov_val = "250.0"
 
-# Case 1: Clearly Non-Head CT -> DO NOT run model, show raw viewer only
-if auto_modality == "non_kepala":
+# ---------------------------------------------------------
+# Run Router & Head Series Analysis (Single-Series Cache)
+# ---------------------------------------------------------
+analysis_cache_key = f"{series_identity}::mode_{st.session_state.head_mode}"
+if analysis_cache_key not in st.session_state.active_analysis_cache:
+    analysis_out = analyze_head_series(
+        slices_data=slices_data,
+        mode=st.session_state.head_mode,
+        min_positive_slices=st.session_state.min_pos_slices,
+        model_loader_fn=get_cached_head_model,
+    )
+    # Store ONLY the currently active series so switching series always triggers a fresh clean analysis
+    st.session_state.active_analysis_cache = {analysis_cache_key: analysis_out}
+else:
+    analysis_out = st.session_state.active_analysis_cache[analysis_cache_key]
+    if not analysis_out["blocked"]:
+        analysis_out["results"] = aggregate_head_results(
+            analysis_out["probs"],
+            analysis_out["config"],
+            min_positive_slices=st.session_state.min_pos_slices,
+        )
+
+auto_modality = analysis_out["auto_modality"]
+router_reason = analysis_out["router_reason"]
+modality_tag = "CT · KEPALA (ICH)" if not analysis_out["blocked"] else "NON-KEPALA"
+
+# ---------------------------------------------------------
+# Case 1: Blocked Non-Head CT -> Show Banner & Raw Viewer Only
+# ---------------------------------------------------------
+if analysis_out["blocked"]:
     raw_display_images = [build_raw_display_image(s, target_size=224) for s in slices_data]
     if col_left is not None:
         with col_left:
             first_thumb_b64 = img_to_b64((raw_display_images[0] * 255).astype(np.uint8), fmt="JPEG")
-            st.markdown(render_series_card(first_thumb_b64, len(slices_data), modality_tag, lang=lang), unsafe_allow_html=True)
-            st.markdown(render_patient_info_card(sample_meta, lang=lang), unsafe_allow_html=True)
+            st.html(
+                render_series_card(
+                    first_thumb_b64,
+                    len(slices_data),
+                    modality_tag,
+                    lang=lang,
+                    series_summaries=series_summaries,
+                    active_series_idx=st.session_state.active_series_idx,
+                )
+            )
+            st.html(render_patient_info_card(sample_meta, lang=lang))
 
     with col_center:
         if not st.session_state.left_panel_open:
@@ -380,15 +381,20 @@ if auto_modality == "non_kepala":
             {"baseUri": img_to_b64((img * 255).astype(np.uint8), fmt="JPEG"), "score": 0.0}
             for img in raw_display_images
         ]
-        selected_raw = render_client_dicom_viewer(
+        client_idx, client_nonce = render_client_dicom_viewer(
             slices_data=raw_client_slices,
             overlays_dict={},
             current_idx=curr_slice_idx,
             peak_idx=0,
             threshold=1.0,
+            sync_seq=st.session_state.py_sync_seq,
             view_mode="orig",
+            mode_display_label="Raw",
             layout_mode="1x1",
-            series_label=t(lang, "series_anon_label"),
+            is_grayscale=True,
+            matrix_size=224,
+            lang=lang,
+            series_label=active_series_label,
             modality_tag=modality_tag,
             window_label="Raw (W:80 L:40)",
             fov=f"{fov_val} mm",
@@ -396,11 +402,13 @@ if auto_modality == "non_kepala":
             ma=f"{ma_val} mA",
             thickness=f"{sample_meta.get('SliceThickness', 'N/A')} mm",
             raw_only=True,
-            key=f"cine_viewer_raw_{len(slices_data)}",
+            key=f"cine_viewer_raw_{series_identity}",
         )
-        if selected_raw != curr_slice_idx and 0 <= selected_raw < len(slices_data):
-            st.session_state.selected_slice_idx = selected_raw
-            st.rerun()
+        if client_nonce is not None and client_nonce != st.session_state.last_client_nonce:
+            st.session_state.last_client_nonce = client_nonce
+            if 0 <= client_idx < len(slices_data) and client_idx != curr_slice_idx:
+                st.session_state.selected_slice_idx = client_idx
+                st.rerun()
 
         st.info(t(lang, "raw_viewer_notice"))
 
@@ -415,53 +423,44 @@ if auto_modality == "non_kepala":
     st.stop()
 
 # ---------------------------------------------------------
-# Case 2: Head CT or Ambiguous/Empty Metadata -> Run Head Model Inference
+# Case 2: Head CT or Ambiguous Metadata -> Display Analysis
 # ---------------------------------------------------------
-model, config = get_cached_head_model(mode=st.session_state.head_mode)
+model = analysis_out["model"]
+config = analysis_out["config"]
+tensors_list = analysis_out["tensors_list"]
+display_images = analysis_out["display_images"]
+probs = analysis_out["probs"]
+results = analysis_out["results"]
+has_non_dicom = analysis_out["has_non_dicom"]
+elapsed_sec = analysis_out["elapsed_sec"]
 
-tensors_list: List[np.ndarray] = []
-display_images: List[np.ndarray] = []
-has_non_dicom = False
-
-for s in slices_data:
-    if s["is_dicom"]:
-        t_chw, disp_rgb = preprocess_hu_volume_slice(s["hu"], config)
-    else:
-        t_chw, disp_rgb, _ = preprocess_standard_image(s["raw_bytes"], config)
-        has_non_dicom = True
-    tensors_list.append(t_chw)
-    display_images.append(disp_rgb)
-
-probs = run_batch_inference(model, tensors_list, batch_size=16)
-results = aggregate_head_results(probs, config, min_positive_slices=st.session_state.min_pos_slices)
 score_timeline = results["any_scores"]
-threshold_val = float(results["thresholds"]["any"])
+slice_thresh = float(results["thresholds"]["any"])
 best_run_slices = results.get("best_run_slices", [])
 
 urgency_level, urgency_badge, urgency_reason = compute_urgency(results, lang=lang)
 
-# Left Panel: Series, Patient Info, Router Banner
+# Left Panel: Series List, Patient Info, Router & Non-DICOM Warnings
 if col_left is not None:
     with col_left:
         first_thumb_b64 = img_to_b64((display_images[0] * 255).astype(np.uint8), fmt="JPEG")
-        st.markdown(render_series_card(first_thumb_b64, len(slices_data), modality_tag, lang=lang), unsafe_allow_html=True)
-        st.markdown(render_patient_info_card(sample_meta, lang=lang), unsafe_allow_html=True)
+        series_summaries[st.session_state.active_series_idx]["thumb_b64"] = first_thumb_b64
+        st.html(
+            render_series_card(
+                first_thumb_b64,
+                len(slices_data),
+                modality_tag,
+                lang=lang,
+                series_summaries=series_summaries,
+                active_series_idx=st.session_state.active_series_idx,
+            )
+        )
+        st.html(render_patient_info_card(sample_meta, lang=lang))
 
         if auto_modality == "ambigu":
             st.warning(t(lang, "router_unverified", reason=router_reason))
         if has_non_dicom:
-            st.info(t(lang, "non_dicom_info"))
-
-# Compute Grad-CAM for active slice
-target_cls_idx = config["labels"].index("any")
-sub_scores = {
-    name: float(probs[curr_slice_idx][idx])
-    for idx, name in enumerate(config["labels"])
-    if name != "any"
-}
-highest_sub_name, highest_sub_score = max(sub_scores.items(), key=lambda x: x[1])
-if highest_sub_score >= config["thresholds"][highest_sub_name]:
-    target_cls_idx = config["labels"].index(highest_sub_name)
+            st.warning(t(lang, "non_dicom_warning"))
 
 gradcam_engine = GradCAM(model)
 
@@ -513,15 +512,19 @@ with col_center:
     is_grayscale = color_choice == t(lang, "toolbar_format_grayscale")
     layout_mode = "1x2" if layout_choice == t(lang, "toolbar_layout_1x2") else "1x1"
     window_label = "W:80 L:40" if is_grayscale else "3-Win"
-
-    current_score = float(score_timeline[curr_slice_idx])
-    slice_thresh = float(results["thresholds"]["any"])
-    is_slice_above_threshold = current_score >= slice_thresh
-    is_gated = (not is_slice_above_threshold) and (view_opt in (t(lang, "toolbar_view_gradcam"), t(lang, "toolbar_view_target")))
-
     matrix_size = int(config.get("img_size", 224))
-    if len(slices_data) > 80:
-        st.info(t(lang, "payload_notice", n=len(slices_data), res=matrix_size))
+
+    if view_opt == t(lang, "toolbar_view_gradcam"):
+        view_mode_code = "gradcam"
+    elif view_opt == t(lang, "toolbar_view_target"):
+        view_mode_code = "target"
+    elif view_opt == t(lang, "toolbar_view_orig"):
+        view_mode_code = "orig"
+    else:
+        view_mode_code = "heatmap"
+
+    # CPU analysis timing & processed slice count
+    st.caption(f"⏱️ {t(lang, 'analysis_stats', sec=elapsed_sec, n=len(slices_data))}")
 
     client_slices = []
     for s_idx, d_img in enumerate(display_images):
@@ -532,88 +535,127 @@ with col_center:
             "score": float(score_timeline[s_idx]),
         })
 
-    client_overlays = {}
-    top_pos_indices = [idx for idx in results["sorted_indices"] if score_timeline[idx] >= slice_thresh][:30]
-    if curr_slice_idx not in top_pos_indices and is_slice_above_threshold:
-        top_pos_indices.append(curr_slice_idx)
+    # Send ONLY the layer needed by the selected mode; strictly gate slices < slice_thresh
+    client_overlays: Dict[int, str] = {}
+    need_overlays = (view_mode_code != "orig") or (layout_mode == "1x2")
+    effective_layer_mode = "target" if (view_mode_code == "orig" and layout_mode == "1x2") else view_mode_code
 
-    for p_idx in top_pos_indices:
-        p_tensor = torch.from_numpy(tensors_list[p_idx]).unsqueeze(0)
-        p_heat = gradcam_engine.generate(p_tensor, class_idx=target_cls_idx)
-        p_base = np.stack([display_images[p_idx][..., 0]] * 3, axis=-1) if is_grayscale else display_images[p_idx].copy()
-        p_overlay = overlay_gradcam(p_base, p_heat, alpha=0.55)
-        p_annotated, _ = draw_surgical_target(p_overlay, p_heat, min_activation=0.25)
-        client_overlays[p_idx] = img_to_b64(p_annotated, fmt="JPEG")
+    if need_overlays:
+        top_pos_indices = [
+            idx for idx in results["sorted_indices"] if score_timeline[idx] >= slice_thresh
+        ][:30]
+        if score_timeline[curr_slice_idx] >= slice_thresh and curr_slice_idx not in top_pos_indices:
+            top_pos_indices.append(curr_slice_idx)
+
+        for p_idx in top_pos_indices:
+            cls_idx, _ = select_head_gradcam_class(probs[p_idx], config)
+            p_tensor = torch.from_numpy(tensors_list[p_idx]).unsqueeze(0)
+            p_heat = gradcam_engine.generate(p_tensor, class_idx=cls_idx)
+            p_base = (
+                np.stack([display_images[p_idx][..., 0]] * 3, axis=-1)
+                if is_grayscale
+                else display_images[p_idx].copy()
+            )
+            layer_rgb = render_slice_overlay_layer(p_base, p_heat, mode=effective_layer_mode)
+            client_overlays[p_idx] = img_to_b64(layer_rgb, fmt="JPEG")
 
     highest_slice_idx = int(results["sorted_indices"][0])
-    selected_from_client = render_client_dicom_viewer(
+    client_idx, client_nonce = render_client_dicom_viewer(
         slices_data=client_slices,
         overlays_dict=client_overlays,
         current_idx=curr_slice_idx,
         peak_idx=highest_slice_idx,
         threshold=slice_thresh,
-        view_mode="target" if view_opt == t(lang, "toolbar_view_target") else ("gradcam" if view_opt == t(lang, "toolbar_view_gradcam") else ("orig" if view_opt == t(lang, "toolbar_view_orig") else "heatmap")),
+        sync_seq=st.session_state.py_sync_seq,
+        view_mode=view_mode_code,
+        mode_display_label=view_opt,
         layout_mode=layout_mode,
-        series_label=t(lang, "series_anon_label"),
+        is_grayscale=is_grayscale,
+        matrix_size=matrix_size,
+        lang=lang,
+        loading_overlay_text=t(lang, "overlay_loading_note"),
+        series_label=active_series_label,
         modality_tag=modality_tag,
         window_label=window_label,
         fov=f"{fov_val} mm",
         kvp=f"{kvp_val} kV",
         ma=f"{ma_val} mA",
         thickness=f"{sample_meta.get('SliceThickness', 'N/A')} mm",
-        key=f"cine_viewer_kepala_{len(slices_data)}",
+        key=f"cine_viewer_{series_identity}",
     )
 
-    if selected_from_client != curr_slice_idx and selected_from_client < len(slices_data):
-        st.session_state.selected_slice_idx = selected_from_client
-        st.rerun()
+    if client_nonce is not None and client_nonce != st.session_state.last_client_nonce:
+        st.session_state.last_client_nonce = client_nonce
+        if 0 <= client_idx < len(slices_data) and client_idx != curr_slice_idx:
+            st.session_state.selected_slice_idx = client_idx
+            st.rerun()
 
+    # Mandatory non-segmentation caption always present below viewport
     st.markdown(f'<div class="crania-model-caption">{t(lang, "viewport_caption")}</div>', unsafe_allow_html=True)
-    if is_gated:
-        st.caption(t(lang, "gating_note", score=current_score, thresh=slice_thresh))
 
 # ---------------------------------------------------------
-# Right Panel: Urgency Badge, Aggregation, Subtype Bars, Top-3 Slices
+# Right Panel: Urgency Badge, Aggregation (if >= MIN_RUN), Subtype Bars, Top-3 Slices
 # ---------------------------------------------------------
 with col_right:
     st.html(render_urgency_card(urgency_level, urgency_badge, urgency_reason, lang=lang))
-    st.html(render_aggregation_card(results, lang=lang))
+
+    if st.session_state.min_pos_slices != DEFAULT_MIN_RUN:
+        st.caption(f"⚠️ {t(lang, 'min_run_nondefault_note', val=st.session_state.min_pos_slices)}")
+
+    # Do NOT render patient-level aggregation card when series is shorter than MIN_RUN
+    if not results["is_short_series"]:
+        st.html(render_aggregation_card(results, lang=lang))
 
     curr_details = results["slice_details"][curr_slice_idx]
     st.html(render_subtype_bars(curr_details, config, curr_slice_idx, lang=lang))
 
-    st.html(f'<div class="crania-card" style="margin-bottom:6px;"><div class="crania-card-header" style="margin-bottom:0;"><span>{t(lang, "top_slices_title")}</span></div></div>')
-    showcase_indices = results["top_slices"][:3] if len(results["top_slices"]) >= 3 else list(range(len(slices_data)))
-    for s_idx in showcase_indices:
-        s_score = float(score_timeline[s_idx])
-        is_pos = s_score >= slice_thresh
-        is_active = s_idx == curr_slice_idx
-        thumb_b64 = img_to_b64((display_images[s_idx] * 255).astype(np.uint8), fmt="JPEG")
-        active_cls = "active" if is_active else ""
-        s_col = "#ef4444" if is_pos else "#2dd4bf"
-
-        st.html(
-            f'<div class="crania-thumb-card {active_cls}">'
-            f'<div class="crania-thumb-head">'
-            f'<span style="color:#8a99a4;">Slice #{s_idx + 1}</span>'
-            f'<span style="color:{s_col};font-weight:600;">{s_score:.4f}</span>'
-            f'</div>'
-            f'<img src="{thumb_b64}" alt="Top slice {s_idx + 1}" style="width:100%;max-height:80px;object-fit:contain;background:#000;border-radius:3px;display:block;" />'
-            f'</div>'
+    # Unified single-container card for Top-3 Slices (no split HTML tags)
+    with st.container(border=True):
+        st.markdown(
+            f'<div class="crania-card-header" style="margin-bottom:6px;"><span>{t(lang, "top_slices_title")}</span></div>',
+            unsafe_allow_html=True,
         )
-        if st.button(t(lang, "select_slice_btn", n=s_idx + 1), key=f"btn_top_slice_{s_idx}", width="stretch"):
-            st.session_state.selected_slice_idx = s_idx
-            st.rerun()
+        showcase_indices = (
+            results["top_slices"][:3]
+            if len(results["top_slices"]) >= 3
+            else list(range(len(slices_data)))
+        )
+        for s_idx in showcase_indices:
+            s_score = float(score_timeline[s_idx])
+            is_pos = s_score >= slice_thresh
+            is_active = s_idx == curr_slice_idx
+            thumb_b64 = img_to_b64((display_images[s_idx] * 255).astype(np.uint8), fmt="JPEG")
+            active_cls = "active" if is_active else ""
+            s_col = "#ef4444" if is_pos else "#2dd4bf"
+
+            st.html(
+                f'<div class="crania-thumb-card {active_cls}">'
+                f'<div class="crania-thumb-head">'
+                f'<span style="color:#8a99a4;">Slice #{s_idx + 1}</span>'
+                f'<span style="color:{s_col};font-weight:600;">{s_score:.4f}</span>'
+                f'</div>'
+                f'<img src="{thumb_b64}" alt="Top slice {s_idx + 1}" style="width:100%;max-height:80px;object-fit:contain;background:#000;border-radius:3px;display:block;" />'
+                f'</div>'
+            )
+            if st.button(
+                t(lang, "select_slice_btn", n=s_idx + 1),
+                key=f"btn_top_slice_{series_identity}_{s_idx}",
+                width="stretch",
+            ):
+                if st.session_state.selected_slice_idx != s_idx:
+                    st.session_state.selected_slice_idx = s_idx
+                    st.session_state.py_sync_seq += 1
+                    st.rerun()
 
 # ---------------------------------------------------------
-# Bottom: Interactive Probability Timeline + Persistent Disclaimer
+# Bottom: Interactive Model Score Timeline + Persistent Disclaimer
 # ---------------------------------------------------------
 timeline_fig = create_slice_timeline_chart(
     score_timeline,
     slice_thresh,
     curr_slice_idx,
     lang=lang,
-    best_run_slices=best_run_slices,
+    best_run_slices=best_run_slices if not results["is_short_series"] else None,
 )
 
 chart_event = st.plotly_chart(
@@ -621,7 +663,7 @@ chart_event = st.plotly_chart(
     width="stretch",
     on_select="rerun",
     selection_mode="points",
-    key="timeline_plotly_chart",
+    key=f"timeline_plotly_chart_{series_identity}",
 )
 
 if chart_event and isinstance(chart_event, dict):
@@ -630,6 +672,7 @@ if chart_event and isinstance(chart_event, dict):
         clicked_x = int(pts[0].get("x", curr_slice_idx + 1)) - 1
         if 0 <= clicked_x < len(slices_data) and clicked_x != curr_slice_idx:
             st.session_state.selected_slice_idx = clicked_x
+            st.session_state.py_sync_seq += 1
             st.rerun()
 
 st.markdown(f'<div class="crania-footer">{t(lang, "disclaimer")}</div>', unsafe_allow_html=True)

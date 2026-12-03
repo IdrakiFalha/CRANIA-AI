@@ -1,32 +1,25 @@
-# Catatan Teknis & Hasil Inspeksi (NOTES.md)
+# Catatan Teknis & Audit Kesesuaian (NOTES.md)
 Proyek: **CRANIA-AI** — *Cranial Radiological Analysis for Neuro-hemorrhage Identification using AI* (CT Kepala ICH)
 
 ---
 
-## 1. Spesifikasi Model CT Kepala (RSNA ICH)
+## 1. Spesifikasi Model & Pipeline Training CT Kepala (RSNA ICH)
 - **File config**: `model/kepala/config.json` (Triase) dan `model/kepala/config_youden.json` (Seimbang)
-- **File checkpoint**: `model/kepala/best.pt` (ukuran: ~16.3 MB)
-- **Arsitektur**: `efficientnet_b0` (via `timm`, `in_chans=3`, `num_classes=6`, dimuat pada CPU dengan `strict=True`)
-- **Input Image Size**: $224 \times 224$ px
-- **Urutan Label**:
-  1. `epidural`
-  2. `intraparenchymal`
-  3. `intraventricular`
-  4. `subarachnoid`
-  5. `subdural`
-  6. `any`
-- **Ambang Batas**:
-  - **Mode Triase (`config.json`)**: epidural `0.0397949`, intraparenchymal `0.0133743`, intraventricular `0.0218201`, subarachnoid `0.0156021`, subdural `0.0208893`, any `0.0213318`.
-  - **Mode Seimbang (`config_youden.json`)**: epidural `0.0399475`, intraparenchymal `0.0133743`, intraventricular `0.0217438`, subarachnoid `0.0156021`, subdural `0.0261993`, any `0.1336670`.
-- **Normalisasi**: Mean `[0.485, 0.456, 0.406]`, Std `[0.229, 0.224, 0.225]`
-- **Windowing HU (3 Channel)**:
-  - Channel 0: `brain` `[40, 80]`
-  - Channel 1: `subdural` `[80, 200]`
-  - Channel 2: `bone` `[600, 2800]`
+- **File checkpoint**: `model/kepala/best.pt` (~15,6 MB, dimuat pada CPU dengan `strict=True`)
+- **Arsitektur**: `efficientnet_b0` (`timm`, `in_chans=3`, `num_classes=6`)
+- **Urutan Label**: `epidural`, `intraparenchymal`, `intraventricular`, `subarachnoid`, `subdural`, `any` (indeks terakhir).
+- **Urutan Preprocessing Tensor (`preprocess_hu_volume_slice`)**:
+  1. Konversi HU (`px * slope + intercept` + koreksi 12-bit unsigned RSNA).
+  2. Windowing 3-kanal: `brain (40, 80)`, `subdural (80, 200)`, `bone (600, 2800)` ke `[0, 1]`.
+  3. Kuantisasi `(x * 255).astype(uint8)` → `cv2.resize` `224×224` dengan `cv2.INTER_AREA` → `/ 255.0`.
+  4. Normalisasi ImageNet (`mean=[0.485, 0.456, 0.406]`, `std=[0.229, 0.224, 0.225]`).
+  *(Jalur `display_rgb` dipisahkan dari `tensor_chw`.)*
 
 ---
 
-## 2. Catatan Teknis & Privasi
-1. **Target Layer Grad-CAM**: Konvolusi terakhir sebelum pooling pada `efficientnet_b0` (`timm`) adalah `conv_head`.
-2. **Privasi & Keamanan**: `PatientName` dan `PatientID` tidak diekstrak maupun ditampilkan di UI. Seluruh berkas diproses di memori (`io.BytesIO`) tanpa penulisan ke disk.
-3. **Gating Visual Slice Normal**: Slice dengan skor `any` di bawah ambang tidak ditampilkan overlay Grad-CAM/target agar tidak menimbulkan artefak visual pada slice normal.
+## 2. Aturan Evaluasi Tingkat Pasien & Gating
+1. **Keputusan Pasien (`MIN_RUN = 3`)**: Positif bila panjang deret berurutan terpanjang (`longest_run`) slice dengan `skor_any >= ambang_any` minimal `3` slice.
+2. **Skor AUC Pasien (`patient_score_top3mean`)**: Rata-rata dari 3 skor model `any` tertinggi pada seri.
+3. **Seri Pendek (`n_slices < MIN_RUN`)**: Keputusan tingkat pasien tidak diterbitkan (`TIDAK DAPAT DINILAI`), kartu agregasi disembunyikan, hanya skor per slice yang ditampilkan.
+4. **Heuristik Urgensi (`CRITICAL_PEAK_SCORE = 0.70`)**: Heuristik tampilan semata (belum divalidasi klinis).
+5. **Manajemen Hook Grad-CAM**: Forward & backward hook pada `conv_head` dilepas di blok `finally` pada setiap pemanggilan `generate()` agar tidak menumpuk pada model yang di-cache `@st.cache_resource`.

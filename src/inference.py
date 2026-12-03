@@ -3,10 +3,14 @@ Processes batches of CT Head slices on CPU, applies sigmoid activations, compare
 against configured thresholds, and executes patient-level aggregation.
 """
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+import time
 import numpy as np
 import torch
 import torch.nn as nn
+
+from .preprocess import preprocess_hu_volume_slice, preprocess_standard_image
+from .router import detect_modality
 
 DEFAULT_MIN_RUN = 3
 
@@ -160,3 +164,75 @@ def aggregate_head_results(
             f"memiliki skor model 'any' ≥ {any_threshold:.4f} minimal {min_positive_slices} slice berturut-turut."
         ),
     }
+
+
+def analyze_head_series(
+    slices_data: List[Dict[str, Any]],
+    mode: str,
+    min_positive_slices: int,
+    model_loader_fn: Callable[[str], Tuple[nn.Module, Dict[str, Any]]],
+    batch_size: int = 16,
+) -> Dict[str, Any]:
+    """Run router check, preprocessing, CPU inference, and timing on a single series.
+
+    If router detects 'non_kepala', model_loader_fn and inference are NOT called.
+    """
+    sample_meta = slices_data[0]["metadata"] if slices_data else {}
+    auto_modality, router_reason, router_conf = detect_modality(sample_meta)
+
+    if auto_modality == "non_kepala":
+        return {
+            "blocked": True,
+            "auto_modality": auto_modality,
+            "router_reason": router_reason,
+            "router_confidence": router_conf,
+            "model": None,
+            "config": None,
+            "tensors_list": [],
+            "display_images": [],
+            "probs": None,
+            "results": None,
+            "has_non_dicom": any(not s.get("is_dicom", True) for s in slices_data),
+            "elapsed_sec": 0.0,
+        }
+
+    t_start = time.perf_counter()
+    model, config = model_loader_fn(mode)
+
+    tensors_list: List[np.ndarray] = []
+    display_images: List[np.ndarray] = []
+    has_non_dicom = False
+
+    for s in slices_data:
+        if s["is_dicom"]:
+            t_chw, disp_rgb = preprocess_hu_volume_slice(s["hu"], config)
+        else:
+            t_chw, disp_rgb, _ = preprocess_standard_image(s["raw_bytes"], config)
+            has_non_dicom = True
+        tensors_list.append(t_chw)
+        display_images.append(disp_rgb)
+
+    probs = run_batch_inference(model, tensors_list, batch_size=batch_size)
+    elapsed_sec = time.perf_counter() - t_start
+
+    results = aggregate_head_results(
+        probs,
+        config,
+        min_positive_slices=min_positive_slices,
+    )
+
+    return {
+        "blocked": False,
+        "auto_modality": auto_modality,
+        "router_reason": router_reason,
+        "router_confidence": router_conf,
+        "model": model,
+        "config": config,
+        "tensors_list": tensors_list,
+        "display_images": display_images,
+        "probs": probs,
+        "results": results,
+        "has_non_dicom": has_non_dicom,
+        "elapsed_sec": elapsed_sec,
+    }
+

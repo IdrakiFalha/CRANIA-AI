@@ -1,69 +1,81 @@
 # CRANIA-AI — Triase Pendarahan CT Kepala
 
-**CRANIA-AI** (*Cranial Radiological Analysis for Neuro-hemorrhage Identification using AI*) adalah prototipe dashboard berbasis Streamlit untuk triase cepat dan lokalisasi spasial pendarahan intrakranial (*Intracranial Hemorrhage* / ICH) pada pemindaian CT kepala.
+**CRANIA-AI** (*Cranial Radiological Analysis for Neuro-hemorrhage Identification using AI*) adalah prototipe dashboard edukasi berbasis Streamlit untuk triase dan lokalisasi spasial pendarahan intrakranial (*Intracranial Hemorrhage* / ICH) pada pemindaian CT kepala.
 
 ![PyTorch CPU](https://img.shields.io/badge/PyTorch-CPU%20Only-orange?style=flat-square)
 
 ---
 
-## Kapabilitas Model (CT Kepala — RSNA ICH Multi-label)
+## Kapabilitas Model & Pipeline Evaluasi (CT Kepala — RSNA ICH)
 
-Dashboard ini menjalankan model Convolutional Neural Network (`efficientnet_b0` via `timm`) di CPU:
-- **6 target luaran:** `epidural`, `intraparenchymal`, `intraventricular`, `subarachnoid`, `subdural`, dan `any`.
-- **Windowing HU 3-channel:** Brain `(40, 80)`, Subdural `(80, 200)`, Bone `(600, 2800)`.
-- **Mode Ambang Ganda:** **Triase** (Sensitivitas Tinggi, `model/kepala/config.json`) dan **Seimbang** (Youden J Index, `model/kepala/config_youden.json`).
-- **Router Otomatis (Khusus Kepala):** Seri dengan metadata anatomi jelas non-kepala tidak dijalankan ke model AI (hanya menampilkan citra mentah), sedangkan metadata kosong/ambigu (umum pada DICOM RSNA anonim) tetap dapat dianalisis dengan peringatan netral.
+Dashboard ini diselaraskan dengan pipeline training dan evaluasi kami menggunakan `efficientnet_b0` (`timm`) di CPU:
+- **6 target luaran (urutan dari config):** `epidural`, `intraparenchymal`, `intraventricular`, `subarachnoid`, `subdural`, dan `any` (indeks terakhir).
+- **Konversi DICOM → HU:** `px * slope + intercept` dengan koreksi *12-bit unsigned wrap-around* RSNA (`BitsStored == 12`, `PixelRepresentation == 0`, `intercept > -100`).
+- **Pra-pemrosesan 3-Window (`224×224`):**
+  1. Stack 3 kanal HU: `brain (40, 80)`, `subdural (80, 200)`, `bone (600, 2800)` dalam rentang `[0, 1]`.
+  2. Kuantisasi `(x * 255).astype(uint8)` → `cv2.resize(..., (224, 224), interpolation=cv2.INTER_AREA)` → `/ 255.0`.
+  3. Normalisasi ImageNet (`mean = [0.485, 0.456, 0.406]`, `std = [0.229, 0.224, 0.225]`) → tensor `(3, 224, 224)`.
+  *(Jalur tampilan `display_rgb` dipisahkan dari tensor model.)*
+- **Mode Ambang Deteksi (dibaca dinamis dari JSON):**
+  - **Triase (Sensitivitas Tinggi):** `model/kepala/config.json` (`any ≈ 0.02133`).
+  - **Seimbang (Youden J Index):** `model/kepala/config_youden.json` (`any ≈ 0.13367`).
+- **Agregasi Tingkat Pasien:**
+  - Pasien positif jika `longest_run(skor_any >= ambang_any) >= MIN_RUN`, dengan **`MIN_RUN = 3`** (default evaluasi).
+  - **`patient_score_top3mean`**: rata-rata 3 skor model `any` tertinggi pada seri (dipakai untuk perhitungan AUC tingkat pasien pada evaluasi).
+  - **Seri Pendek (`jumlah slice < MIN_RUN`):** keputusan tingkat pasien ditahan, kartu agregasi disembunyikan, dan status ditampilkan sebagai **`TIDAK DAPAT DINILAI`** (abu-abu netral).
+- **Multi-Seri (`SeriesInstanceUID`):** Arsip ZIP multi-seri dikelompokkan secara terpisah per `SeriesInstanceUID` (`Seri 1`, `Seri 2`, dst.) tanpa mencampur z-order antar seri; default memilih seri dengan slice terbanyak.
+- **Router Khusus Kepala:**
+  - Seri dengan kata kunci anatomi non-kepala (tanpa kata kunci kepala) **diblokir dari inferensi AI** dan hanya menampilkan citra mentah.
+  - Seri dengan metadata kosong (umum pada DICOM RSNA anonim) atau campuran (mis. *"HEAD AND NECK"*) diperlakukan sebagai `ambigu`: analisis tetap berjalan disertai peringatan netral.
+
+---
+
+## Aturan Tingkat Urgensi (`compute_urgency`)
+
+> **Penting:** Tingkat urgensi di panel kanan adalah **heuristik tampilan, belum divalidasi klinis**. Seluruh skor keluaran sigmoid disebut sebagai **skor model** (bukan probabilitas risiko terkalibrasi).
+
+| Status Badge | Kondisi Logika | Asal Ambang / Konstanta |
+| :--- | :--- | :--- |
+| **`TIDAK DAPAT DINILAI`** (Abu-abu) | `jumlah_slice < MIN_RUN` | `MIN_RUN` (default evaluasi = `3`) |
+| **`NORMAL`** (Hijau) | `jumlah_slice >= MIN_RUN` dan `0` slice memiliki `skor_any >= ambang_any` | `ambang_any` dari `config.json` / `config_youden.json` |
+| **`PERLU TINJAUAN (BELUM POSITIF)`** (Kuning) | `≥ 1` slice memiliki `skor_any >= ambang_any`, tetapi `longest_run < MIN_RUN` (tidak memenuhi aturan pasien positif) | `ambang_any` dari config & `MIN_RUN` |
+| **`URGENT`** (Kuning) | `longest_run >= MIN_RUN` dan `peak(skor_any) < CRITICAL_PEAK_SCORE` | `MIN_RUN` & `CRITICAL_PEAK_SCORE = 0.70` |
+| **`CRITICAL`** (Merah) | `longest_run >= MIN_RUN` dan `peak(skor_any) >= CRITICAL_PEAK_SCORE` | `CRITICAL_PEAK_SCORE = 0.70` *(heuristik tampilan di `src/ui_components.py`, belum divalidasi)* |
 
 ---
 
 ## Panduan Instalasi & Menjalankan
 
-### 1. Buat Virtual Environment
-```bash
+### 1. Buat & Aktifkan Virtual Environment
+```powershell
 python -m venv .venv
-```
-
-### 2. Aktifkan Virtual Environment
-- **Windows (PowerShell):**
-  ```powershell
-  .\.venv\Scripts\Activate.ps1
-  ```
-- **Linux / macOS:**
-  ```bash
-  source .venv/bin/activate
-  ```
-
-### 3. Instalasi Dependensi
-```bash
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
-### 4. Menjalankan Dashboard
-```bash
-streamlit run app.py
+### 2. Menjalankan Dashboard
+```powershell
+.\.venv\Scripts\streamlit.exe run app.py --server.port 8501
 ```
 
-### 5. Menjalankan Pengujian Otomatis
-```bash
+### 3. Menjalankan Seluruh Tes Otomatis
+```powershell
 .\.venv\Scripts\python.exe -m pytest tests/ -v
 ```
+*(Opsional: set environment variable `CRANIA_PARITY_DIR` ke folder berisi ZIP pasien dari Notebook 08A dan `pasien_ich.csv` dari Notebook 09 untuk mengaktifkan `test_parity_notebook09`.)*
 
 ---
 
-## Arsitektur Antarmuka (Workstation DICOM Modern)
-
-1. **Top Bar:** Brand **CRANIA-AI — Triase Pendarahan CT Kepala**, toggle bahasa **ID | EN**, popover pintasan keyboard, dan popover pengaturan mode ambang serta `MIN_RUN`.
-2. **Tata Letak 3 Zona:**
-   - **Panel Kiri:** Unggah berkas in-memory (`.dcm`, `.dicom`, `.zip`, `.png`, `.jpg`, `.jpeg`), daftar seri dengan thumbnail, metadata pasien ter-deidentifikasi (tanpa `PatientName`/`PatientID`), dan peringatan router.
-   - **Zona Tengah (Viewport & Cine):** Viewer DICOM sisi klien dengan overlay telemetri 4 sudut, kontrol mode overlay (*Grad-CAM*, *Target*, *Citra Asli*, *Heatmap Saja*), tata letak 1×1 dan 1×2 tersinkronisasi, serta bilah cine interaktif (play/pause, fps, slider, zoom, pan, invert, lompat ke puncak).
-   - **Panel Kanan:** Kartu tingkat urgensi (*NORMAL / URGENT / CRITICAL*), kartu agregasi tingkat pasien, grafik bar 6 subtipe perdarahan pada slice terpilih, dan 3 thumbnail slice teratas.
-3. **Bawah:** Grafik profil interaktif per slice (Plotly) dengan garis ambang dan sorotan deret positif.
-4. **Lisensi Ikon & Aset:**
-   - Ikon antarmuka menggunakan **Google Material Symbols** dan **Lucide Icons** di bawah lisensi [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+## Prosedur Tes Manual Sinkronisasi 2-Arah Slice
+Saat menguji seri multi-slice di browser (`http://localhost:8501`), verifikasi keempat interaksi berikut menghasilkan nomor slice aktif (1-based) yang konsisten di **Viewport**, **Subtipe Perdarahan**, **3 Slice Skor Tertinggi**, dan **Diamond Grafik Plotly**:
+1. **Klik titik pada grafik Plotly** di bagian bawah → viewport, subtipe, dan highlight thumbnail langsung berpindah ke slice tersebut tanpa melompat balik.
+2. **Klik tombol `"Pilih Slice #N"`** pada kartu *3 Slice Skor Tertinggi* di panel kanan → viewport, counter cine, subtipe, dan grafik berpindah ke `#N`.
+3. **Klik tombol `"🎯 Puncak"` (atau tekan `J`)** pada viewer → semua panel berpindah ke slice dengan skor `any` tertinggi.
+4. **Geser slider cine / scroll roda mouse / tekan panah `←`/`→`**, lalu berhenti selama `≥ 300 ms` → panel kanan dan diamond pada grafik memperbarui indeks sesuai posisi akhir slider.
 
 ---
 
-## Privasi Data & Sangkalan Klinis
-- **Pemrosesan murni dalam memori (`io.BytesIO`):** Berkas pasien tidak pernah disimpan ke disk.
-- **De-identifikasi:** `PatientName` dan `PatientID` disaring dan tidak pernah ditampilkan.
+## Lisensi Ikon, Privasi & Sangkalan
+- **Lisensi Ikon:** Menggunakan **Google Material Symbols** dan **Lucide Icons** di bawah [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+- **Privasi Data:** Pemrosesan 100% di memori (`io.BytesIO`), tanpa menyimpan berkas pasien ke disk, dan tanpa mengekstrak/menampilkan `PatientName` maupun `PatientID`.
 - **Sangkalan:** Prototipe edukasi, bukan perangkat medis. Hasil hanya pendukung; keputusan klinis tetap pada dokter. Jangan unggah data pasien nyata.

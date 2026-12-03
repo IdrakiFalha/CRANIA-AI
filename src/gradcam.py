@@ -174,3 +174,37 @@ def draw_surgical_target(
     cv2.line(out, (int(max_x), int(max_y) + 16), (int(max_x), int(max_y) + 28), (0, 229, 255), 1, cv2.LINE_AA)
 
     return out, (int(max_x), int(max_y))
+
+
+def render_slice_overlay_layer(
+    base_display_img: np.ndarray,
+    heatmap: np.ndarray,
+    mode: str = "target",
+) -> np.ndarray:
+    """Render the exact uint8 RGB layer requested by the active viewer mode.
+
+    Modes:
+        - 'orig': clean base CT image without heatmap or crosshair
+        - 'gradcam': Grad-CAM overlay without crosshair marker
+        - 'target': Grad-CAM overlay + localization crosshair marker
+        - 'heatmap': standalone JET colormap of the normalized heatmap
+    """
+    if base_display_img.max() <= 1.0:
+        orig_u8 = (np.clip(base_display_img, 0.0, 1.0) * 255.0).astype(np.uint8)
+    else:
+        orig_u8 = base_display_img.astype(np.uint8)
+
+    if mode == "orig":
+        return orig_u8
+    if mode == "heatmap":
+        hm_u8 = (np.clip(heatmap, 0.0, 1.0) * 255.0).astype(np.uint8)
+        hm_bgr = cv2.applyColorMap(hm_u8, cv2.COLORMAP_JET)
+        return cv2.cvtColor(hm_bgr, cv2.COLOR_BGR2RGB)
+
+    blended = overlay_gradcam(base_display_img, heatmap, alpha=0.55)
+    if mode == "gradcam":
+        return blended
+
+    annotated, _ = draw_surgical_target(blended, heatmap, min_activation=0.25)
+    return annotated
+
