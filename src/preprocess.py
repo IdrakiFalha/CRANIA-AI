@@ -116,26 +116,31 @@ def preprocess_hu_volume_slice(
     if len(channels) != 3:
         raise ValueError(f"Diharapkan 3 channel windowing, ditemukan {len(channels)} di config.")
 
-    # Stack into (H, W, 3)
+    # Stack into (H, W, 3) float32 in [0, 1]
     rgb_img = np.stack(channels, axis=-1)
+    flip_h = bool(config.get("flip_horizontal", False))
 
-    # Resize to target resolution
+    # 1. Display branch (separated from model tensor branch)
     if rgb_img.shape[0] != img_size or rgb_img.shape[1] != img_size:
-        resized_img = cv2.resize(rgb_img, (img_size, img_size), interpolation=cv2.INTER_LINEAR)
+        disp_resized = cv2.resize(rgb_img, (img_size, img_size), interpolation=cv2.INTER_LINEAR)
     else:
-        resized_img = rgb_img.copy()
+        disp_resized = rgb_img.copy()
+    if flip_h:
+        disp_resized = np.fliplr(disp_resized)
+    display_img = np.clip(disp_resized, 0.0, 1.0).astype(np.float32)
 
-    # Respect horizontal flip config
-    if config.get("flip_horizontal", False):
-        resized_img = np.fliplr(resized_img)
+    # 2. Model tensor branch matching training/evaluation pipeline:
+    #    stack 3 channels -> uint8 -> cv2.INTER_AREA -> / 255.0 -> ImageNet normalize
+    rgb_u8 = (np.clip(rgb_img, 0.0, 1.0) * 255.0).astype(np.uint8)
+    if rgb_u8.shape[0] != img_size or rgb_u8.shape[1] != img_size:
+        model_u8 = cv2.resize(rgb_u8, (img_size, img_size), interpolation=cv2.INTER_AREA)
+    else:
+        model_u8 = rgb_u8.copy()
+    if flip_h:
+        model_u8 = np.fliplr(model_u8)
 
-    # Display image in range [0, 1]
-    display_img = np.clip(resized_img, 0.0, 1.0)
-
-    # Normalize: (x - mean) / std
-    norm_img = (display_img - mean) / std
-
-    # Transpose to (3, H, W)
+    model_float = model_u8.astype(np.float32) / 255.0
+    norm_img = (model_float - mean) / std
     tensor_chw = np.transpose(norm_img, (2, 0, 1)).astype(np.float32)
 
     return tensor_chw, display_img
