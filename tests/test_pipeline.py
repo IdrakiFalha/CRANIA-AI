@@ -70,7 +70,7 @@ def create_synthetic_dicom(
     ds.PixelData = pixel_array.astype(np.uint16).tobytes()
 
     bio = io.BytesIO()
-    ds.save_as(bio, write_like_original=False)
+    ds.save_as(bio, enforce_file_format=True)
     return bio.getvalue()
 
 
