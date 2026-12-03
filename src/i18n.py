@@ -1,13 +1,14 @@
-"""Bilingual i18n dictionary for SCOPE-AI (Indonesian default & English)."""
+"""Bilingual i18n dictionary for CRANIA-AI (Indonesian default & English)."""
 
 from typing import Dict
 
-TRANSLATIONS: Dict[str, Dict[str, str]] = {
+APP_NAME = "CRANIA-AI"
+APP_EXPANSION = "Cranial Radiological Analysis for Neuro-hemorrhage Identification using AI"
+
+TRANSLATIONS: Dict[str, Dict[str, str | list]] = {
     "id": {
-        "app_subtitle": "Triase CT Trauma",
-        "tab_head": "CT Kepala (ICH)",
-        "tab_abdomen": "CT Abdomen (RATIC)",
-        "pilot_chip": "Pilot, kinerja terbatas",
+        "app_title": "CRANIA-AI - Triase Pendarahan CT Kepala",
+        "app_subtitle": "Triase Pendarahan CT Kepala",
         "settings_btn": "Pengaturan",
         "help_btn": "Pintasan",
         "lang_label": "Bahasa",
@@ -17,7 +18,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "upload_label": "Unggah DICOM / ZIP / PNG",
         "upload_help": "Format: .dcm, .dicom, .zip, .png, .jpg, .jpeg (diproses di memori, tanpa disimpan ke disk).",
         "series_list_title": "Daftar Seri",
-        "series_anon_label": "Seri CT Anonim",
+        "series_anon_label": "Seri CT Kepala Anonim",
         "patient_info_title": "Info Pasien (Anonim)",
         "label_modality": "Modalitas",
         "label_thickness": "Ketebalan Slice",
@@ -29,7 +30,6 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "threshold_seimbang": "Seimbang (Youden J Index)",
         "min_run_label": "Min. Slice Berurutan (MIN_RUN)",
         "min_run_help": "Pasien CT Kepala dinyatakan positif jika minimal N slice berurutan memiliki skor 'any' >= ambang.",
-        "abdomen_settings_note": "Ambang slice dan ambang pasien CT Abdomen dibaca langsung dari konfigurasi model.",
         "toolbar_view_gradcam": "Grad-CAM",
         "toolbar_view_target": "Target",
         "toolbar_view_orig": "Citra Asli",
@@ -44,7 +44,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "toolbar_reset": "Reset Tampilan (R)",
         "toolbar_invert": "Inversi Grayscale",
         "viewport_empty_title": "Viewport Siap",
-        "viewport_empty_desc": "Unggah berkas DICOM CT scan atau arsip ZIP multi-slice di panel kiri untuk memulai triase.",
+        "viewport_empty_desc": "Unggah berkas DICOM CT kepala atau arsip ZIP multi-slice di panel kiri untuk memulai triase.",
         "viewport_caption": "Heatmap dan penanda adalah perkiraan area yang diperhatikan model, bukan segmentasi.",
         "gating_note": "Skor slice ({score:.4f}) di bawah ambang ({thresh:.4f}) — heatmap dan target tidak ditampilkan pada slice normal.",
         "cine_play": "Putar Cine (Spasi)",
@@ -59,15 +59,10 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "urgency_reason_head_urg": "Deret positif berurutan ({run} slice) memenuhi MIN_RUN ({min_run}) — perlu evaluasi segera.",
         "urgency_reason_head_single": "Ditemukan {pos} slice di atas ambang, namun deret berurutan ({run}) < MIN_RUN ({min_run}).",
         "urgency_reason_head_norm": "Tidak ada slice di atas ambang deteksi ({thresh:.4f}).",
-        "urgency_reason_abd_crit": "Rata-rata Top-3 ({top3:.4f}) jauh melampaui ambang pasien ({thresh:.4f}).",
-        "urgency_reason_abd_urg": "Rata-rata Top-3 ({top3:.4f}) ≥ ambang pasien ({thresh:.4f}) — indikasi ekstravasasi aktif.",
-        "urgency_reason_abd_norm": "Rata-rata Top-3 ({top3:.4f}) di bawah ambang pasien ({thresh:.4f}).",
         "agg_title": "Ringkasan Tingkat Pasien",
         "agg_longest_run": "Deret Berurutan",
         "agg_run_range": "Rentang Deret",
         "agg_total_pos": "Total Slice Positif",
-        "agg_top3_mean": "Top-3 Mean Skor",
-        "agg_top3_list": "3 Slice Tertinggi",
         "agg_no_run": "Tidak ada deret",
         "top_slices_title": "3 Slice Teratas",
         "select_slice_btn": "Pilih Slice #{n}",
@@ -77,7 +72,9 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "chart_yaxis": "Probabilitas",
         "chart_thresh": "Ambang ({thresh:.4f})",
         "chart_run_zone": "Deret Positif ≥ MIN_RUN",
-        "router_suggest": "Router mendeteksi metadata CT {mod}: {reason}",
+        "router_blocked": "Seri ini tampak bukan CT kepala. CRANIA-AI hanya mendukung CT kepala, jadi analisis tidak dijalankan.",
+        "router_unverified": "Jenis pemeriksaan tidak terverifikasi dari metadata ({reason}).",
+        "raw_viewer_notice": "Menampilkan citra mentah tanpa skor AI, heatmap Grad-CAM, badge urgensi, maupun ringkasan pasien.",
         "non_dicom_info": "Citra pra-pemrosesan (3-channel windowed) dimuat langsung sesuai representasi data latih.",
         "disclaimer": "Prototipe edukasi, bukan perangkat medis. Hasil hanya pendukung; keputusan klinis tetap pada dokter. Jangan unggah data pasien nyata.",
         "shortcuts_title": "Pintasan Keyboard",
@@ -94,10 +91,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "payload_notice": "Seri sangat besar ({n} slice): pratinjau klien disesuaikan ke resolusi {res}px agar tetap responsif.",
     },
     "en": {
-        "app_subtitle": "Trauma CT Triage",
-        "tab_head": "Head CT (ICH)",
-        "tab_abdomen": "Abdomen CT (RATIC)",
-        "pilot_chip": "Pilot, limited performance",
+        "app_title": "CRANIA-AI - Head CT Hemorrhage Triage",
+        "app_subtitle": "Head CT Hemorrhage Triage",
         "settings_btn": "Settings",
         "help_btn": "Shortcuts",
         "lang_label": "Language",
@@ -107,7 +102,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "upload_label": "Upload DICOM / ZIP / PNG",
         "upload_help": "Formats: .dcm, .dicom, .zip, .png, .jpg, .jpeg (processed in-memory, never saved to disk).",
         "series_list_title": "Series List",
-        "series_anon_label": "Anonymous CT Series",
+        "series_anon_label": "Anonymous Head CT Series",
         "patient_info_title": "Patient Info (Anonymized)",
         "label_modality": "Modality",
         "label_thickness": "Slice Thickness",
@@ -119,7 +114,6 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "threshold_seimbang": "Balanced (Youden J Index)",
         "min_run_label": "Min. Consecutive Slices (MIN_RUN)",
         "min_run_help": "Head CT patient is flagged positive if at least N consecutive slices have 'any' score >= threshold.",
-        "abdomen_settings_note": "Abdomen CT slice & patient thresholds are read directly from model configuration.",
         "toolbar_view_gradcam": "Grad-CAM",
         "toolbar_view_target": "Target",
         "toolbar_view_orig": "Original",
@@ -134,7 +128,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "toolbar_reset": "Reset View (R)",
         "toolbar_invert": "Invert Grayscale",
         "viewport_empty_title": "Viewport Ready",
-        "viewport_empty_desc": "Upload a CT DICOM file or multi-slice ZIP archive in the left panel to begin triage.",
+        "viewport_empty_desc": "Upload a head CT DICOM file or multi-slice ZIP archive in the left panel to begin triage.",
         "viewport_caption": "Heatmap and markers approximate regions attended by the model, not a clinical segmentation.",
         "gating_note": "Slice score ({score:.4f}) is below threshold ({thresh:.4f}) — heatmap and target hidden on normal slice.",
         "cine_play": "Play Cine (Space)",
@@ -149,15 +143,10 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "urgency_reason_head_urg": "Consecutive positive run ({run} slices) meets MIN_RUN ({min_run}) — prompt review advised.",
         "urgency_reason_head_single": "Found {pos} slice(s) above threshold, but consecutive run ({run}) < MIN_RUN ({min_run}).",
         "urgency_reason_head_norm": "No slices above detection threshold ({thresh:.4f}).",
-        "urgency_reason_abd_crit": "Top-3 mean score ({top3:.4f}) substantially exceeds patient threshold ({thresh:.4f}).",
-        "urgency_reason_abd_urg": "Top-3 mean score ({top3:.4f}) ≥ patient threshold ({thresh:.4f}) — active extravasation suspected.",
-        "urgency_reason_abd_norm": "Top-3 mean score ({top3:.4f}) is below patient threshold ({thresh:.4f}).",
         "agg_title": "Patient-Level Summary",
         "agg_longest_run": "Longest Run",
         "agg_run_range": "Run Range",
         "agg_total_pos": "Positive Slices",
-        "agg_top3_mean": "Top-3 Mean Score",
-        "agg_top3_list": "Top 3 Slices",
         "agg_no_run": "No consecutive run",
         "top_slices_title": "Top 3 Slices",
         "select_slice_btn": "Select Slice #{n}",
@@ -167,7 +156,9 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "chart_yaxis": "Probability",
         "chart_thresh": "Threshold ({thresh:.4f})",
         "chart_run_zone": "Positive Run ≥ MIN_RUN",
-        "router_suggest": "Router detected CT {mod} metadata: {reason}",
+        "router_blocked": "This series does not appear to be a head CT. CRANIA-AI supports head CT only, so analysis was not run.",
+        "router_unverified": "Examination type could not be verified from metadata ({reason}).",
+        "raw_viewer_notice": "Displaying raw images without AI score, Grad-CAM heatmap, urgency badge, or patient summary.",
         "non_dicom_info": "Preprocessed 3-channel windowed images loaded directly matching training representation.",
         "disclaimer": "Educational prototype, not a medical device. Results are supportive only; clinical decisions remain with the physician. Do not upload real patient data.",
         "shortcuts_title": "Keyboard Shortcuts",
@@ -186,7 +177,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
 }
 
 
-def t(lang: str, key: str, **kwargs) -> str:
+def t(lang: str, key: str, **kwargs):
     """Lookup localized string for language ('id' or 'en')."""
     bundle = TRANSLATIONS.get(lang, TRANSLATIONS["id"])
     val = bundle.get(key, TRANSLATIONS["id"].get(key, key))

@@ -9,8 +9,8 @@ import streamlit as st
 import streamlit.components.v2 as ccv2
 
 _VIEWER_HTML = """
-<div id="scope-cine-wrapper" class="cine-container">
-    <div id="scope-toolbar" class="cine-toolbar">
+<div id="crania-cine-wrapper" class="cine-container">
+    <div id="crania-toolbar" class="cine-toolbar">
         <div class="cine-btn-group">
             <button id="btn-zoom-in" class="cine-btn" title="Perbesar (+)">+</button>
             <button id="btn-zoom-out" class="cine-btn" title="Perkecil (-)">−</button>
@@ -25,7 +25,7 @@ _VIEWER_HTML = """
         </div>
     </div>
     
-    <div id="scope-viewport" class="cine-viewport">
+    <div id="crania-viewport" class="cine-viewport">
         <!-- 4 Corner Overlays -->
         <div class="vp-corner vp-tl" id="vp-tl"></div>
         <div class="vp-corner vp-tr" id="vp-tr"></div>
@@ -44,7 +44,7 @@ _VIEWER_HTML = """
     </div>
 
     <!-- Cine Bar -->
-    <div id="scope-cine-bar" class="cine-bar">
+    <div id="crania-cine-bar" class="cine-bar">
         <button id="btn-play" class="cine-bar-btn" title="Putar Cine (Spasi)">▶</button>
         <select id="select-fps" class="cine-select" title="Kecepatan Cine">
             <option value="5">5 fps</option>
@@ -265,8 +265,8 @@ export default function (component) {
     let debounceTimer = null;
 
     // DOM Elements
-    const root = parentElement.querySelector("#scope-cine-wrapper");
-    const viewport = parentElement.querySelector("#scope-viewport");
+    const root = parentElement.querySelector("#crania-cine-wrapper");
+    const viewport = parentElement.querySelector("#crania-viewport");
     const canvasBox = parentElement.querySelector("#canvas-container");
     const imgMain = parentElement.querySelector("#img-main");
     const imgOrig = parentElement.querySelector("#img-orig");
@@ -310,15 +310,16 @@ export default function (component) {
         slider.value = idx;
 
         const sliceItem = slices[idx] || {};
+        const rawOnly = !!data.rawOnly;
         const sliceScore = sliceItem.score !== undefined ? sliceItem.score : 0.0;
         const thresh = data.threshold !== undefined ? data.threshold : 0.02;
-        const isPos = sliceScore >= thresh;
+        const isPos = !rawOnly && sliceScore >= thresh;
 
-        // Choose image: if overlay view mode is active and slice has overlay, show overlay
+        // Choose image: rawOnly forces base image; otherwise show overlay if active & positive
         const hasOverlay = !!overlays[idx];
         const viewMode = data.viewMode || "target"; // "gradcam", "target", "orig", "heatmap"
 
-        if (viewMode === "orig") {
+        if (rawOnly || viewMode === "orig") {
             imgMain.src = sliceItem.baseUri || "";
         } else if (hasOverlay && isPos) {
             imgMain.src = overlays[idx];
@@ -326,7 +327,7 @@ export default function (component) {
             imgMain.src = sliceItem.baseUri || "";
         }
 
-        if (layoutMode === "1x2") {
+        if (layoutMode === "1x2" && !rawOnly) {
             paneOrig.classList.remove("hidden");
             imgOrig.src = sliceItem.baseUri || "";
         } else {
@@ -334,13 +335,19 @@ export default function (component) {
         }
 
         // Update Overlays
-        vpTL.innerHTML = `<strong>${data.seriesLabel || "CT Series"}</strong><br><span style="color:#8a99a4;">Slice #${idx + 1} / ${totalSlices}</span>`;
-        vpTR.innerHTML = `<span style="color:#2dd4bf;font-weight:600;">${data.modalityTag || "CT"}</span><br><span style="color:#8a99a4;">${data.thickness || "3.0 mm"}</span>`;
-        vpBL.innerHTML = `FOV: ${data.fov || "250 mm"}<br>kVp: ${data.kvp || "120"} · mA: ${data.ma || "200"}`;
-        
-        const scoreColor = isPos ? "#ef4444" : "#2dd4bf";
-        const scoreTag = isPos ? "URGENT" : "NORMAL";
-        vpBR.innerHTML = `Win: ${data.windowLabel || "3-Win"}<br><span style="color:${scoreColor};font-weight:700;">p(any)=${sliceScore.toFixed(4)} [${scoreTag}]</span>`;
+        vpTL.innerHTML = `<strong>${data.seriesLabel || "Head CT Series"}</strong><br><span style="color:#8a99a4;">Slice #${idx + 1} / ${totalSlices}</span>`;
+        vpTR.innerHTML = `<span style="color:#2dd4bf;font-weight:600;">${data.modalityTag || "CT"}</span><br><span style="color:#8a99a4;">${data.thickness || "N/A"}</span>`;
+        vpBL.innerHTML = `FOV: ${data.fov || "250 mm"}<br>kVp: ${data.kvp || "N/A"} · mA: ${data.ma || "N/A"}`;
+
+        if (rawOnly) {
+            vpBR.innerHTML = `Win: ${data.windowLabel || "Raw"}<br><span style="color:#8a99a4;">RAW VIEW ONLY</span>`;
+            btnJumpPeak.style.display = "none";
+        } else {
+            const scoreColor = isPos ? "#ef4444" : "#2dd4bf";
+            const scoreTag = isPos ? "URGENT" : "NORMAL";
+            vpBR.innerHTML = `Win: ${data.windowLabel || "3-Win"}<br><span style="color:${scoreColor};font-weight:700;">p(any)=${sliceScore.toFixed(4)} [${scoreTag}]</span>`;
+            btnJumpPeak.style.display = "";
+        }
 
         counter.textContent = `Slice ${idx + 1} / ${totalSlices}`;
     }
@@ -523,7 +530,7 @@ export default function (component) {
 """
 
 _DICOM_CINE_COMPONENT = ccv2.component(
-    "scope_dicom_cine_viewer",
+    "crania_dicom_cine_viewer",
     html=_VIEWER_HTML,
     css=_VIEWER_CSS,
     js=_VIEWER_JS,
@@ -538,13 +545,14 @@ def render_client_dicom_viewer(
     threshold: float,
     view_mode: str = "target",
     layout_mode: str = "1x1",
-    series_label: str = "Anonymous CT Series",
+    series_label: str = "Anonymous Head CT Series",
     modality_tag: str = "CT",
     window_label: str = "3-Win",
     fov: str = "250 mm",
     kvp: str = "120",
     ma: str = "200",
     thickness: str = "3.0 mm",
+    raw_only: bool = False,
     key: str = "cine_viewer",
 ) -> int:
     """Mount the client-side DICOM cine viewer component and return the active slice index.
@@ -555,6 +563,7 @@ def render_client_dicom_viewer(
         current_idx: Initial active slice index.
         peak_idx: Index of slice with highest anomaly score.
         threshold: Classification threshold for visual gating.
+        raw_only: If True, displays raw images without scores, overlays, or 1x2 Grad-CAM split.
     """
     comp_data = {
         "slices": slices_data,
@@ -571,6 +580,7 @@ def render_client_dicom_viewer(
         "kvp": kvp,
         "ma": ma,
         "thickness": thickness,
+        "rawOnly": raw_only,
     }
 
     result = _DICOM_CINE_COMPONENT(

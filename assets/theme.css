@@ -1,4 +1,4 @@
-/* SCOPE-AI Clinical Viewer Theme
+/* CRANIA-AI Clinical Viewer Theme
  * Calm dark charcoal palette inspired by modern DICOM workstations.
  * Uses CSS variables for consistent contrast (WCAG AA+) and responsive layout.
  */
@@ -62,7 +62,7 @@ button[data-testid="stExpandSidebarButton"] {
 }
 
 /* Brand & Top Bar */
-.scope-brand {
+.crania-brand {
     display: flex;
     align-items: center;
     gap: 10px;
@@ -73,7 +73,7 @@ button[data-testid="stExpandSidebarButton"] {
     padding: 4px 0;
 }
 
-.scope-brand-dot {
+.crania-brand-dot {
     width: 10px;
     height: 10px;
     border-radius: 50%;
@@ -82,22 +82,8 @@ button[data-testid="stExpandSidebarButton"] {
     display: inline-block;
 }
 
-.scope-pilot-chip {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 0.72rem;
-    font-weight: 600;
-    background: var(--status-urgent-bg);
-    color: var(--status-urgent);
-    border: 1px solid rgba(245, 158, 11, 0.35);
-    margin-left: 8px;
-    vertical-align: middle;
-}
-
 /* Cards & Panels */
-.scope-card {
+.crania-card {
     background: var(--bg-panel);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
@@ -105,7 +91,7 @@ button[data-testid="stExpandSidebarButton"] {
     margin-bottom: 10px;
 }
 
-.scope-card-header {
+.crania-card-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -118,7 +104,7 @@ button[data-testid="stExpandSidebarButton"] {
 }
 
 /* Series List Item */
-.scope-series-item {
+.crania-series-item {
     display: flex;
     align-items: center;
     gap: 10px;
@@ -128,7 +114,7 @@ button[data-testid="stExpandSidebarButton"] {
     border: 1px solid var(--accent-teal);
 }
 
-.scope-series-thumb {
+.crania-series-thumb {
     width: 44px;
     height: 44px;
     border-radius: 4px;
@@ -138,13 +124,13 @@ button[data-testid="stExpandSidebarButton"] {
     flex-shrink: 0;
 }
 
-.scope-series-meta {
+.crania-series-meta {
     display: flex;
     flex-direction: column;
     min-width: 0;
 }
 
-.scope-series-title {
+.crania-series-title {
     font-size: 0.82rem;
     font-weight: 600;
     color: var(--text-primary);
@@ -153,41 +139,41 @@ button[data-testid="stExpandSidebarButton"] {
     text-overflow: ellipsis;
 }
 
-.scope-series-sub {
+.crania-series-sub {
     font-family: var(--font-mono);
     font-size: 0.73rem;
     color: var(--accent-teal);
 }
 
 /* Key-Value Metadata Table */
-.scope-kv-table {
+.crania-kv-table {
     width: 100%;
     border-collapse: collapse;
     font-size: 0.78rem;
 }
 
-.scope-kv-table td {
+.crania-kv-table td {
     padding: 3px 0;
     border-bottom: 1px solid rgba(30, 42, 49, 0.55);
 }
 
-.scope-kv-table tr:last-child td {
+.crania-kv-table tr:last-child td {
     border-bottom: none;
 }
 
-.scope-kv-label {
+.crania-kv-label {
     color: var(--text-muted);
     width: 46%;
 }
 
-.scope-kv-val {
+.crania-kv-val {
     color: var(--text-primary);
     font-family: var(--font-mono);
     text-align: right;
 }
 
 /* Viewport & 4-Corner Overlays */
-.scope-viewport-box {
+.crania-viewport-box {
     position: relative;
     background: var(--bg-viewport);
     border: 1px solid var(--border-subtle);
@@ -200,14 +186,14 @@ button[data-testid="stExpandSidebarButton"] {
     padding: 8px;
 }
 
-.scope-viewport-grid {
+.crania-viewport-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 8px;
     width: 100%;
 }
 
-.scope-viewport-pane {
+.crania-viewport-pane {
     position: relative;
     background: #000;
     border: 1px solid var(--border-subtle);
@@ -219,7 +205,7 @@ button[data-testid="stExpandSidebarButton"] {
     min-height: 440px;
 }
 
-.scope-viewport-img {
+.crania-viewport-img {
     max-width: 100%;
     max-height: 470px;
     object-fit: contain;
@@ -272,7 +258,7 @@ button[data-testid="stExpandSidebarButton"] {
     border: 1px solid rgba(239, 68, 68, 0.45);
 }
 
-.scope-model-caption {
+.crania-model-caption {
     font-size: 0.75rem;
     color: var(--text-muted);
     text-align: center;
@@ -317,7 +303,7 @@ button[data-testid="stExpandSidebarButton"] {
 }
 
 /* Top-3 Thumbnail Cards */
-.scope-thumb-card {
+.crania-thumb-card {
     background: var(--bg-elevated);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
@@ -326,12 +312,12 @@ button[data-testid="stExpandSidebarButton"] {
     transition: border-color 0.15s ease;
 }
 
-.scope-thumb-card.active {
+.crania-thumb-card.active {
     border-color: var(--accent-teal);
     box-shadow: 0 0 0 1px var(--accent-teal);
 }
 
-.scope-thumb-head {
+.crania-thumb-head {
     display: flex;
     justify-content: space-between;
     font-family: var(--font-mono);
@@ -376,7 +362,7 @@ button[data-testid="stExpandSidebarButton"] {
 }
 
 /* Persistent Footer Disclaimer */
-.scope-footer {
+.crania-footer {
     background: var(--bg-panel);
     border: 1px solid var(--border-subtle);
     border-left: 3px solid var(--accent-teal);
