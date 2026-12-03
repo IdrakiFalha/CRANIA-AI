@@ -1,4 +1,4 @@
-"""Preprocessing module for SCOPE-AI.
+"""Preprocessing module for CRANIA-AI.
 Processes DICOM slices in memory, applies clinical HU windowing, resizing,
 and normalization strictly according to the model configurations.
 """

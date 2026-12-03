@@ -1,15 +1,15 @@
-"""Model loader module for SCOPE-AI.
-Constructs PyTorch model architecture and loads weights with strict=True.
+"""Model loader module for CRANIA-AI.
+Constructs PyTorch EfficientNet-B0 architecture and loads CT Head weights with strict=True.
 """
 
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
 import torch
 import torch.nn as nn
 import timm
 
-from .config_loader import BASE_DIR, load_abdomen_config, load_head_config
+from .config_loader import BASE_DIR, load_head_config
 
 
 def build_and_load_model(
@@ -29,7 +29,6 @@ def build_and_load_model(
     if arch != "efficientnet_b0":
         raise ValueError(f"Arsitektur '{arch}' belum didukung, diharapkan 'efficientnet_b0'.")
 
-    # Construct model using timm
     model = timm.create_model(
         arch,
         pretrained=False,
@@ -37,7 +36,6 @@ def build_and_load_model(
         in_chans=3,
     )
 
-    # Load checkpoint
     ckpt = torch.load(str(ckpt_file), map_location="cpu")
     if isinstance(ckpt, dict) and "state_dict" in ckpt:
         state_dict = ckpt["state_dict"]
@@ -48,7 +46,6 @@ def build_and_load_model(
     else:
         raise TypeError(f"Format checkpoint tidak dikenali: {type(ckpt)}")
 
-    # Load with strict=True
     try:
         model.load_state_dict(state_dict, strict=True)
     except Exception as e:
@@ -63,16 +60,7 @@ def build_and_load_model(
 def load_head_model(mode: str = "triase") -> Tuple[nn.Module, Dict[str, Any]]:
     """Load the CT Head model (RSNA ICH 6 labels) and corresponding config."""
     config = load_head_config(mode=mode)
-    num_classes = len(config["labels"])  # 6 classes
+    num_classes = len(config["labels"])
     ckpt_path = BASE_DIR / "model" / "kepala" / "best.pt"
-    model = build_and_load_model(ckpt_path, config, num_classes=num_classes)
-    return model, config
-
-
-def load_abdomen_model() -> Tuple[nn.Module, Dict[str, Any]]:
-    """Load the CT Abdomen model (RATIC active extravasation 1 output) and config."""
-    config = load_abdomen_config()
-    num_classes = 1  # 1 output
-    ckpt_path = BASE_DIR / "model" / "abdomen" / "best.pt"
     model = build_and_load_model(ckpt_path, config, num_classes=num_classes)
     return model, config

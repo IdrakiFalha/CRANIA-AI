@@ -1,1 +1,1 @@
-# SCOPE-AI source package
+# CRANIA-AI source package

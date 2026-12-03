@@ -1,9 +1,9 @@
-"""Inference and aggregation logic for SCOPE-AI.
-Processes batches of slices, applies sigmoid activations, compares against thresholds,
-and executes clinical patient-level aggregation.
+"""Inference and aggregation logic for CRANIA-AI.
+Processes batches of CT Head slices on CPU, applies sigmoid activations, compares
+against configured thresholds, and executes patient-level aggregation.
 """
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 import numpy as np
 import torch
 import torch.nn as nn
@@ -64,53 +64,6 @@ def compute_consecutive_runs(slice_indices: List[int]) -> Tuple[int, List[int]]:
     return len(max_run), max_run
 
 
-def aggregate_abdomen_results(
-    slice_probs: np.ndarray,
-    config: Dict[str, Any],
-) -> Dict[str, Any]:
-    """Aggregate slice-level predictions for CT Abdomen trauma.
-
-    - Patient score = mean of top 3 slice scores.
-    - Patient decision compared against threshold_pasien_top3mean.
-    """
-    scores = slice_probs.squeeze(axis=-1)  # shape (N,)
-    n_slices = len(scores)
-
-    th_slice = float(config["threshold_slice"])
-    th_patient = float(config["threshold_pasien_top3mean"])
-
-    # Sorted slice indices descending
-    sorted_indices = np.argsort(scores)[::-1].tolist()
-
-    # Top 3 mean (or top N if fewer than 3 slices)
-    k = min(3, n_slices)
-    top_k_indices = sorted_indices[:k]
-    top3_mean = float(np.mean(scores[top_k_indices])) if n_slices > 0 else 0.0
-
-    top3_details = [(int(idx), float(scores[idx])) for idx in top_k_indices]
-
-    is_positive = top3_mean >= th_patient
-    status_text = (
-        "Terdeteksi kecurigaan ekstravasasi aktif"
-        if is_positive
-        else "Tidak terdeteksi ekstravasasi aktif"
-    )
-
-    return {
-        "modality": "abdomen",
-        "slice_scores": scores.tolist(),
-        "sorted_indices": sorted_indices,
-        "patient_score": top3_mean,
-        "threshold_patient": th_patient,
-        "threshold_slice": th_slice,
-        "top3_slices": top3_details,
-        "is_positive": is_positive,
-        "status_text": status_text,
-        "top_slices": sorted_indices[: min(6, n_slices)],
-        "pilot_warning": "Model pilot, kinerja terbatas, hanya untuk demonstrasi. Bukan alat diagnosis.",
-    }
-
-
 def aggregate_head_results(
     slice_probs: np.ndarray,
     config: Dict[str, Any],
@@ -122,7 +75,7 @@ def aggregate_head_results(
     - Specific hemorrhage subtypes only displayed if 'any' >= threshold.
     - Patient decision: positive if longest consecutive run of positive slices >= min_positive_slices (MIN_RUN).
     """
-    labels = config["labels"]  # ['epidural', 'intraparenchymal', 'intraventricular', 'subarachnoid', 'subdural', 'any']
+    labels = config["labels"]
     thresholds = config["thresholds"]
     n_slices = len(slice_probs)
 
@@ -130,12 +83,10 @@ def aggregate_head_results(
     any_scores = slice_probs[:, any_idx]
     any_threshold = float(thresholds["any"])
 
-    # Slices with any >= threshold
     positive_slice_indices = [
         i for i, s in enumerate(any_scores) if s >= any_threshold
     ]
 
-    # Longest consecutive run of positive slices (consecutive slice continuity)
     longest_run, best_run_slices = compute_consecutive_runs(positive_slice_indices)
     is_patient_positive = longest_run >= min_positive_slices
 
@@ -145,18 +96,15 @@ def aggregate_head_results(
         else "Tidak terdeteksi perdarahan"
     )
 
-    # Sort slices by 'any' score descending
     sorted_indices = np.argsort(any_scores)[::-1].tolist()
 
-    # Format subtype results per slice
     slice_details = []
     for i in range(n_slices):
         s_dict = {}
         for l_idx, l_name in enumerate(labels):
             s_dict[l_name] = float(slice_probs[i, l_idx])
-        
+
         is_slice_pos = slice_probs[i, any_idx] >= any_threshold
-        # Find active subtypes if slice is positive
         active_subtypes = []
         if is_slice_pos:
             for l_name in labels:
@@ -189,6 +137,6 @@ def aggregate_head_results(
         "top_slices": sorted_indices[: min(6, n_slices)],
         "aggregation_note": (
             f"Aturan agregasi: Pasien dinyatakan positif jika panjang deret slice berurutan (longest run) "
-            f"memiliki probabilitas 'any' ≥ {any_threshold:.4f} minimal {min_positive_slices} slice berturut-turut."
+            f"memiliki skor 'any' ≥ {any_threshold:.4f} minimal {min_positive_slices} slice berturut-turut."
         ),
     }

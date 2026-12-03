@@ -1,5 +1,5 @@
-"""Configuration loader module for SCOPE-AI.
-Reads all model parameters dynamically from config.json files without hardcoding.
+"""Configuration loader module for CRANIA-AI.
+Reads all CT Head model parameters dynamically from JSON files without hardcoding.
 """
 
 import json
@@ -31,23 +31,9 @@ def load_head_config(mode: str = "triase") -> Dict[str, Any]:
         config_path = MODEL_DIR / "kepala" / "config_youden.json"
     else:
         config_path = MODEL_DIR / "kepala" / "config.json"
-    
-    config = load_config(config_path)
-    config["mode_name"] = "Seimbang (Youden)" if mode_clean in ("seimbang", "youden") else "Triase (Sensitivitas Tinggi)"
-    return config
 
-
-def load_abdomen_config() -> Dict[str, Any]:
-    """Load CT Abdomen configuration from model/abdomen/config.json."""
-    config_path = MODEL_DIR / "abdomen" / "config.json"
     config = load_config(config_path)
-    
-    # Verification check per instructions
-    run_name = config.get("run")
-    img_size = config.get("img_size")
-    if run_name != "model_ratic_v2b" or img_size != 320:
-        raise ValueError(
-            f"Verifikasi konfigurasi abdomen gagal: run='{run_name}' (diharapkan 'model_ratic_v2b'), "
-            f"img_size={img_size} (diharapkan 320)."
-        )
+    config["mode_name"] = (
+        "Seimbang (Youden)" if mode_clean in ("seimbang", "youden") else "Triase (Sensitivitas Tinggi)"
+    )
     return config
