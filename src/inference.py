@@ -9,6 +9,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from .model_loader import MODEL_INFERENCE_LOCK
 from .preprocess import preprocess_hu_volume_slice, preprocess_standard_image
 from .router import detect_modality
 
@@ -30,16 +31,17 @@ def run_batch_inference(
     Returns:
         scores: (N_slices, num_classes) numpy array in [0, 1]
     """
-    model.eval()
-    all_probs = []
+    with MODEL_INFERENCE_LOCK:
+        model.eval()
+        all_probs = []
 
-    with torch.no_grad():
-        for i in range(0, len(tensor_list), batch_size):
-            batch_slice = tensor_list[i : i + batch_size]
-            batch_tensors = torch.from_numpy(np.stack(batch_slice, axis=0)).float()
-            logits = model(batch_tensors)
-            probs = torch.sigmoid(logits).cpu().numpy()
-            all_probs.append(probs)
+        with torch.no_grad():
+            for i in range(0, len(tensor_list), batch_size):
+                batch_slice = tensor_list[i : i + batch_size]
+                batch_tensors = torch.from_numpy(np.stack(batch_slice, axis=0)).float()
+                logits = model(batch_tensors)
+                probs = torch.sigmoid(logits).cpu().numpy()
+                all_probs.append(probs)
 
     return np.vstack(all_probs)
 

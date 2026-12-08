@@ -2,6 +2,7 @@
 Constructs PyTorch EfficientNet-B0 architecture and loads CT Head weights with strict=True.
 """
 
+import threading
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
@@ -10,6 +11,9 @@ import torch.nn as nn
 import timm
 
 from .config_loader import BASE_DIR, load_head_config
+
+# Shared re-entrant lock protecting cached @st.cache_resource PyTorch models across Streamlit threads
+MODEL_INFERENCE_LOCK = threading.RLock()
 
 
 def build_and_load_model(

@@ -1,15 +1,18 @@
 [theme]
 base = "dark"
-primaryColor = "#2dd4bf"
-backgroundColor = "#0b1115"
-secondaryBackgroundColor = "#11191e"
-textColor = "#d7e0e5"
+primaryColor = "#00CEC9"
+backgroundColor = "#1E272E"
+secondaryBackgroundColor = "#253039"
+textColor = "#F5F6FA"
 
 [server]
 headless = true
 port = 8501
 enableCORS = false
 enableXsrfProtection = false
+
+[client]
+toolbarMode = "minimal"
 
 [browser]
 gatherUsageStats = false

@@ -8,6 +8,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from .model_loader import MODEL_INFERENCE_LOCK
+
 
 def find_target_layer(model: nn.Module) -> nn.Module:
     """Automatically find the last convolutional layer before pooling."""
@@ -66,52 +68,55 @@ class GradCAM:
     ) -> np.ndarray:
         """Generate normalized 2D Grad-CAM heatmap for a single input tensor.
 
-        Registers forward and backward hooks only for the duration of the call
-        and removes them unconditionally in a finally block.
+        Uses forward-only hook + torch.autograd.grad w.r.t. target layer activations
+        (avoiding register_full_backward_hook view/in-place version conflicts and
+        parameter .grad races on shared @st.cache_resource models), protected by
+        MODEL_INFERENCE_LOCK across concurrent Streamlit threads.
         """
-        self.model.eval()
-        activations: Optional[torch.Tensor] = None
-        gradients: Optional[torch.Tensor] = None
+        with MODEL_INFERENCE_LOCK:
+            self.model.eval()
+            activations: Optional[torch.Tensor] = None
 
-        def forward_hook(module, inp, output):
-            nonlocal activations
-            activations = output
+            def forward_hook(module, inp, output):
+                nonlocal activations
+                # Clone output so downstream in-place activations (e.g. BatchNormAct2d SiLU)
+                # never mutate the saved tensor version counter
+                out_clean = output.clone()
+                activations = out_clean
+                return out_clean
 
-        def backward_hook(module, grad_input, grad_output):
-            nonlocal gradients
-            gradients = grad_output[0]
+            fwd_handle = self.target_layer.register_forward_hook(forward_hook)
 
-        fwd_handle = self.target_layer.register_forward_hook(forward_hook)
-        bwd_handle = self.target_layer.register_full_backward_hook(backward_hook)
+            try:
+                with torch.enable_grad():
+                    x = input_tensor.detach().clone()
+                    if x.dim() == 3:
+                        x = x.unsqueeze(0)
+                    x.requires_grad_(True)
 
-        try:
-            with torch.enable_grad():
-                self.model.zero_grad()
-                x = input_tensor.detach().clone()
-                if x.dim() == 3:
-                    x = x.unsqueeze(0)
-                x.requires_grad_(True)
+                    logits = self.model(x)
+                    if logits.shape[-1] == 1:
+                        score = logits[0, 0]
+                    else:
+                        score = logits[0, class_idx]
 
-                logits = self.model(x)
-                if logits.shape[-1] == 1:
-                    score = logits[0, 0]
-                else:
-                    score = logits[0, class_idx]
+                    if activations is None:
+                        raise RuntimeError("Gagal menangkap activations untuk Grad-CAM.")
 
-                score.backward(retain_graph=False)
-                self.model.zero_grad()
-        finally:
-            fwd_handle.remove()
-            bwd_handle.remove()
+                    gradients = torch.autograd.grad(
+                        outputs=score,
+                        inputs=activations,
+                        retain_graph=False,
+                        create_graph=False,
+                    )[0]
+            finally:
+                fwd_handle.remove()
 
-        if activations is None or gradients is None:
-            raise RuntimeError("Gagal menangkap activations atau gradients untuk Grad-CAM.")
+            weights = torch.mean(gradients, dim=(2, 3), keepdim=True)
+            cam = torch.sum(weights * activations, dim=1, keepdim=True)
+            cam = torch.relu(cam)
 
-        weights = torch.mean(gradients, dim=(2, 3), keepdim=True)
-        cam = torch.sum(weights * activations, dim=1, keepdim=True)
-        cam = torch.relu(cam)
-
-        cam_np = cam.squeeze().detach().cpu().numpy()
+            cam_np = cam.squeeze().detach().cpu().numpy()
 
         max_val = np.max(cam_np)
         min_val = np.min(cam_np)
@@ -180,6 +185,7 @@ def render_slice_overlay_layer(
     base_display_img: np.ndarray,
     heatmap: np.ndarray,
     mode: str = "target",
+    alpha: float = 0.55,
 ) -> np.ndarray:
     """Render the exact uint8 RGB layer requested by the active viewer mode.
 
@@ -201,7 +207,7 @@ def render_slice_overlay_layer(
         hm_bgr = cv2.applyColorMap(hm_u8, cv2.COLORMAP_JET)
         return cv2.cvtColor(hm_bgr, cv2.COLOR_BGR2RGB)
 
-    blended = overlay_gradcam(base_display_img, heatmap, alpha=0.55)
+    blended = overlay_gradcam(base_display_img, heatmap, alpha=float(np.clip(alpha, 0.0, 1.0)))
     if mode == "gradcam":
         return blended
 

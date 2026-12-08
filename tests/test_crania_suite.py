@@ -12,6 +12,8 @@ import csv
 import io
 import os
 import re
+import threading
+import warnings
 import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -41,12 +43,15 @@ from src.preprocess import (
 from src.router import detect_modality
 from src.ui_components import (
     CRITICAL_PEAK_SCORE,
+    compute_series_subtype_stats,
     compute_urgency,
     render_aggregation_card,
+    render_hero_decision_card,
+    render_mode_comparison_card,
     render_patient_info_card,
     render_series_card,
+    render_series_subtype_summary,
     render_subtype_bars,
-    render_urgency_card,
 )
 
 
@@ -134,6 +139,36 @@ def test_gradcam_hooks():
     assert after_hooks == baseline_hooks, (
         f"Hook leak detected: before={baseline_hooks}, after={after_hooks}"
     )
+
+    # Multi-threaded concurrency stress test (simulates overlapping Streamlit ScriptRunner reruns)
+    thread_errors = []
+
+    def _worker():
+        for k in range(5):
+            try:
+                hm_t = cam.generate(torch.randn((1, 3, 224, 224), dtype=torch.float32), class_idx=k % 6)
+                assert hm_t.shape == (224, 224)
+            except Exception as exc:
+                thread_errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(6)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+
+    assert thread_errors == [], f"Concurrent Grad-CAM errors: {thread_errors}"
+    assert _count_model_hooks(model) == baseline_hooks
+
+    # Verify RSNA-style anonymized non-numeric UIDs ('ID_...') read without VR UI UserWarnings
+    with warnings.catch_warnings(record=True) as caught_warns:
+        warnings.simplefilter("always")
+        rsna_uid_bytes = _make_dicom_bytes(series_uid="ID_48e3849d8")
+        dcm_rsna = read_dicom_bytes(rsna_uid_bytes)
+        meta_rsna = extract_dicom_metadata(dcm_rsna)
+        vr_ui_warns = [str(w.message) for w in caught_warns if "VR UI" in str(w.message)]
+    assert meta_rsna["SeriesInstanceUID"] == "ID_48e3849d8"
+    assert vr_ui_warns == []
 
     # Per-slice target class selection check
     labels = cfg["labels"]
@@ -336,12 +371,15 @@ def test_privacy():
     res = aggregate_head_results(probs, cfg, min_positive_slices=3)
     lvl, badge, reason = compute_urgency(res, lang="id")
 
+    stats = compute_series_subtype_stats(probs, cfg)
     rendered_blocks = [
         render_series_card("data:image/jpeg;base64,AA==", 3, "CT · KEPALA", lang="id"),
         render_patient_info_card(meta, lang="id"),
-        render_urgency_card(lvl, badge, reason, lang="id"),
+        render_hero_decision_card(res, stats, lvl, badge, reason, "triase", lang="id"),
         render_aggregation_card(res, lang="id"),
         render_subtype_bars(res["slice_details"][0], cfg, 0, lang="id"),
+        render_mode_comparison_card(res, res, "triase", lang="id"),
+        render_series_subtype_summary(probs, cfg, lang="id"),
     ]
     combined_html = "\n".join(rendered_blocks)
     assert secret_name not in combined_html

@@ -13,6 +13,9 @@ import cv2
 import pydicom
 from PIL import Image
 
+# Suppress pydicom VR UI format warnings on anonymized RSNA UIDs (e.g. 'ID_48e3849d8')
+pydicom.config.settings.reading_validation_mode = pydicom.config.IGNORE
+
 
 def read_dicom_bytes(file_bytes: bytes) -> pydicom.dataset.FileDataset:
     """Read a DICOM file from raw bytes in memory."""

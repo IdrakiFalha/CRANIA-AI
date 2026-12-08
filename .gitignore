@@ -21,3 +21,11 @@ parity_data/
 .DS_Store
 Thumbs.db
 .agents/
+
+# Temporary visual inspection artifacts
+.antislop-pixel/
+crania_0*.png
+
+# Logs & plugin artifacts
+debug.log
+.licenses/
