@@ -70,7 +70,7 @@ pip install -r requirements.txt
 Saat menguji seri multi-slice di browser (`http://localhost:8501`), verifikasi keempat interaksi berikut menghasilkan nomor slice aktif (1-based) yang konsisten di **Viewport**, **Subtipe Perdarahan**, **3 Slice Skor Tertinggi**, dan **Diamond Grafik Plotly**:
 1. **Klik titik pada grafik Plotly** di bagian bawah → viewport, subtipe, dan highlight thumbnail langsung berpindah ke slice tersebut tanpa melompat balik.
 2. **Klik tombol `"Pilih Slice #N"`** pada kartu *3 Slice Skor Tertinggi* di panel kanan → viewport, counter cine, subtipe, dan grafik berpindah ke `#N`.
-3. **Klik tombol `"🎯 Puncak"` (atau tekan `J`)** pada viewer → semua panel berpindah ke slice dengan skor `any` tertinggi.
+3. **Klik tombol `"Puncak"` (atau tekan `J`)** pada viewer → semua panel berpindah ke slice dengan skor `any` tertinggi.
 4. **Geser slider cine / scroll roda mouse / tekan panah `←`/`→`**, lalu berhenti selama `≥ 300 ms` → panel kanan dan diamond pada grafik memperbarui indeks sesuai posisi akhir slider.
 
 ---
