@@ -2,13 +2,17 @@
 All styling lives in assets/theme.css; all text comes from src/i18n.py.
 """
 
+import base64
 from collections.abc import Iterable
 from datetime import datetime, timezone
+from functools import lru_cache
 import html
+import io
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
+from PIL import Image, ImageDraw
 import plotly.graph_objects as go
 
 from .i18n import APP_EXPANSION, APP_NAME, t
@@ -16,6 +20,51 @@ from .inference import DEFAULT_MIN_RUN
 
 
 THEME_CSS_PATH = Path(__file__).resolve().parent.parent / "assets" / "theme.css"
+BRAND_LOGO_PATH = Path(__file__).resolve().parent.parent / "assets" / "crania_logo.png"
+
+
+@lru_cache(maxsize=8)
+def _render_brand_logo_png_bytes(size: int = 96, with_backing: bool = True) -> bytes:
+    """Render cropped CRANIA-AI emblem PNG bytes in memory with optional Cloud White disc."""
+    if not BRAND_LOGO_PATH.exists():
+        return b""
+    with Image.open(BRAND_LOGO_PATH) as src_img:
+        rgba = src_img.convert("RGBA")
+        bbox = rgba.getbbox()
+        cropped = rgba.crop(bbox) if bbox else rgba
+
+        side = max(cropped.width, cropped.height)
+        square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+        square.paste(cropped, ((side - cropped.width) // 2, (side - cropped.height) // 2))
+
+        if with_backing:
+            disc = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(disc)
+            inset = max(1, int(round(side * 0.012)))
+            draw.ellipse((inset, inset, side - inset, side - inset), fill=(245, 246, 250, 255))
+            square = Image.alpha_composite(disc, square)
+
+        resized = square.resize((size, size), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        resized.save(buf, format="PNG", optimize=True)
+        return buf.getvalue()
+
+
+def build_brand_logo_image(size: int = 64, with_backing: bool = True) -> Optional[Image.Image]:
+    """Return a PIL Image of the CRANIA-AI brand emblem (for st.set_page_config page_icon)."""
+    raw = _render_brand_logo_png_bytes(size=size, with_backing=with_backing)
+    if not raw:
+        return None
+    with Image.open(io.BytesIO(raw)) as img:
+        return img.copy()
+
+
+def get_brand_logo_b64(size: int = 96, with_backing: bool = True) -> str:
+    """Return a cached PNG data URI for embedding the CRANIA-AI brand emblem in HTML."""
+    raw = _render_brand_logo_png_bytes(size=size, with_backing=with_backing)
+    if not raw:
+        return ""
+    return f"data:image/png;base64,{base64.b64encode(raw).decode('ascii')}"
 
 # Display heuristic constant (documented in README & UI tooltip; not clinically validated)
 CRITICAL_PEAK_SCORE: float = 0.70
@@ -1035,6 +1084,12 @@ def build_anonymous_html_report(
     n_slices_tot = len(results["any_scores"])
     peak_any = float(max(results["any_scores"])) if results["any_scores"] else 0.0
     mode_disp = "Triase (Sensitivitas Tinggi)" if active_mode == "triase" else "Seimbang (Youden J Index)"
+    report_logo_b64 = get_brand_logo_b64(size=96, with_backing=True)
+    report_logo_html = (
+        f'<img class="report-logo" src="{report_logo_b64}" alt="" width="40" height="40" />'
+        if report_logo_b64
+        else ""
+    )
     html_doc = f"""<!DOCTYPE html>
 <html lang="{html.escape(lang)}">
 <head>
@@ -1042,8 +1097,10 @@ def build_anonymous_html_report(
 <title>{APP_NAME}: Anonymous Head CT Triage Report</title>
 <style>
 body {{ font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1E272E; margin: 28px; background: #FCFDFE; }}
+.report-head {{ display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }}
+.report-logo {{ width: 40px; height: 40px; display: block; border-radius: 50%; flex-shrink: 0; }}
 h1 {{ margin: 0; font-size: 1.35rem; font-weight: 600; color: #006B68; }}
-.sub {{ color: #475569; font-size: 0.85rem; margin-bottom: 16px; }}
+.sub {{ color: #475569; font-size: 0.85rem; margin-top: 2px; }}
 .grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px; }}
 .card {{ border: 1px solid #D5DCE6; border-radius: 10px; padding: 12px 16px; background: #F5F6FA; }}
 .card h2 {{ margin: 0 0 8px 0; font-size: 0.86rem; font-weight: 600; color: #1E272E; }}
@@ -1059,8 +1116,13 @@ th {{ color: #475569; font-size: 0.76rem; font-weight: 500; }}
 </style>
 </head>
 <body>
-<h1>{APP_NAME}: Ringkasan Analisis CT Kepala (Anonim)</h1>
-<div class="sub">{APP_EXPANSION} · {ts_utc} · CPU {elapsed_sec:.2f}s · {n_slices_tot} slice</div>
+<div class="report-head">
+  {report_logo_html}
+  <div>
+    <h1>{APP_NAME}: Ringkasan Analisis CT Kepala (Anonim)</h1>
+    <div class="sub">{APP_EXPANSION} · {ts_utc} · CPU {elapsed_sec:.2f}s · {n_slices_tot} slice</div>
+  </div>
+</div>
 
 <div class="grid">
   <div class="card">

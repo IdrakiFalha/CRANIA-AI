@@ -43,8 +43,11 @@ from src.preprocess import (
 from src.router import detect_modality
 from src.ui_components import (
     CRITICAL_PEAK_SCORE,
+    build_anonymous_html_report,
+    build_brand_logo_image,
     compute_series_subtype_stats,
     compute_urgency,
+    get_brand_logo_b64,
     render_aggregation_card,
     render_hero_decision_card,
     render_mode_comparison_card,
@@ -473,3 +476,41 @@ def test_parity_notebook09():
         f"Ditemukan {len(mismatches)}/{checked} pasien tidak cocok dengan Notebook 09:\n"
         + "\n".join(mismatches)
     )
+
+
+def test_brand_logo_asset():
+    """Verify official CRANIA-AI PNG logo loads cleanly and embeds in HTML report."""
+    logo_path = BASE_DIR / "assets" / "crania_logo.png"
+    assert logo_path.exists(), "assets/crania_logo.png tidak ditemukan"
+
+    favicon_img = build_brand_logo_image(size=64, with_backing=True)
+    assert favicon_img is not None
+    assert favicon_img.size == (64, 64)
+    assert favicon_img.mode == "RGBA"
+
+    logo_uri = get_brand_logo_b64(size=96, with_backing=True)
+    assert logo_uri.startswith("data:image/png;base64,")
+    assert len(logo_uri) > 500
+
+    cfg = load_head_config("triase")
+    probs = np.zeros((3, 6), dtype=np.float32)
+    res = aggregate_head_results(probs, cfg, min_positive_slices=3)
+    stats = compute_series_subtype_stats(probs, cfg)
+    lvl, badge, reason = compute_urgency(res, lang="id")
+    html_bytes = build_anonymous_html_report(
+        results=res,
+        triase_res=res,
+        seimbang_res=res,
+        subtype_stats=stats,
+        top_slice_cards=[],
+        active_mode="triase",
+        urgency_badge=badge,
+        urgency_reason=reason,
+        elapsed_sec=0.12,
+        metadata={"Modality": "CT"},
+        lang="id",
+    )
+    html_text = html_bytes.decode("utf-8")
+    assert 'class="report-logo"' in html_text
+    assert 'width="40" height="40"' in html_text
+    assert logo_uri in html_text

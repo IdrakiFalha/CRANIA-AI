@@ -5,6 +5,7 @@ PACS Theater + Neuro-Command Studio Head CT ICH triage and Grad-CAM console.
 from collections.abc import Iterable
 import base64
 import hashlib
+import importlib
 import io
 from typing import Any, Dict, List, Tuple
 
@@ -21,13 +22,20 @@ from src.i18n import APP_EXPANSION, APP_NAME, t
 from src.inference import DEFAULT_MIN_RUN, aggregate_head_results, analyze_head_series
 from src.model_loader import load_head_model
 from src.preprocess import apply_window, unpack_and_group_series
+import src.ui_components as _ui_components
+
+if not hasattr(_ui_components, "build_brand_logo_image"):
+    _ui_components = importlib.reload(_ui_components)
+
 from src.ui_components import (
     build_anonymous_html_report,
     build_anonymous_json_report,
+    build_brand_logo_image,
     compute_series_subtype_stats,
     compute_urgency,
     create_slice_timeline_chart,
     format_dicom_value,
+    get_brand_logo_b64,
     load_theme_css,
     render_aggregation_card,
     render_hero_decision_card,
@@ -40,7 +48,7 @@ from src.ui_components import (
 
 st.set_page_config(
     page_title="CRANIA-AI - Triase Pendarahan CT Kepala",
-    page_icon=":material/radiology:",
+    page_icon=build_brand_logo_image(size=64, with_backing=True) or ":material/radiology:",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -185,30 +193,25 @@ if "pending_gradcam_target" not in st.session_state:
 
 lang = st.session_state.lang
 
-BRAND_RETICLE_SVG = (
-    '<span class="crania-brand-mark" aria-hidden="true">'
-    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
-    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
-    '<circle cx="12" cy="12" r="8"/>'
-    '<circle cx="12" cy="12" r="2.5"/>'
-    '<line x1="12" y1="2" x2="12" y2="5"/>'
-    '<line x1="12" y1="19" x2="12" y2="22"/>'
-    '<line x1="2" y1="12" x2="5" y2="12"/>'
-    '<line x1="19" y1="12" x2="22" y2="12"/>'
-    '</svg></span>'
+_topbar_logo_b64 = get_brand_logo_b64(size=96, with_backing=True)
+_empty_logo_b64 = get_brand_logo_b64(size=160, with_backing=True)
+
+BRAND_LOGO_HTML = (
+    '<span class="crania-brand-mark">'
+    f'<img src="{_topbar_logo_b64}" alt="" width="34" height="34" '
+    'class="crania-brand-logo-img" decoding="async" />'
+    "</span>"
+    if _topbar_logo_b64
+    else ""
 )
 
-EMPTY_RETICLE_SVG = (
-    '<div class="crania-empty-icon" aria-hidden="true">'
-    '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
-    'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
-    '<circle cx="12" cy="12" r="8"/>'
-    '<circle cx="12" cy="12" r="3"/>'
-    '<line x1="12" y1="2" x2="12" y2="6"/>'
-    '<line x1="12" y1="18" x2="12" y2="22"/>'
-    '<line x1="2" y1="12" x2="6" y2="12"/>'
-    '<line x1="18" y1="12" x2="22" y2="12"/>'
-    '</svg></div>'
+EMPTY_LOGO_HTML = (
+    '<div class="crania-empty-icon">'
+    f'<img src="{_empty_logo_b64}" alt="Logo {APP_NAME}" width="72" height="72" '
+    'class="crania-empty-logo-img" fetchpriority="high" decoding="async" />'
+    "</div>"
+    if _empty_logo_b64
+    else ""
 )
 
 # Keyed container enables sticky slim header pinned during scroll
@@ -223,7 +226,7 @@ with st.container(key="crania_topbar"):
         brand_slot.markdown(
             f"""
             <div class="crania-brand" title="{APP_EXPANSION}">
-                {BRAND_RETICLE_SVG}
+                {BRAND_LOGO_HTML}
                 <span class="crania-wordmark">{APP_NAME}</span>
                 <span class="crania-brand-sub">{t(lang, 'app_subtitle')}</span>
             </div>
@@ -330,7 +333,7 @@ if not series_groups:
         st.markdown(
             f"""
             <div class="crania-viewport-box">
-                {EMPTY_RETICLE_SVG}
+                {EMPTY_LOGO_HTML}
                 <div class="crania-empty-title">{t(lang, 'viewport_empty_title')}</div>
                 <div class="crania-empty-desc">{t(lang, 'viewport_empty_desc')}</div>
                 <div class="crania-empty-steps">
@@ -561,7 +564,7 @@ mode_short = (
 brand_slot.markdown(
     f"""
     <div class="crania-brand" title="{APP_EXPANSION}">
-        {BRAND_RETICLE_SVG}
+        {BRAND_LOGO_HTML}
         <span class="crania-wordmark">{APP_NAME}</span>
         <span class="crania-study-chip">{len(slices_data)} slice · {mode_short} · {elapsed_sec:.2f}s CPU</span>
     </div>
