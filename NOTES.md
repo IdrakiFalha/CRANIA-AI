@@ -22,4 +22,5 @@ Proyek: **CRANIA-AI** — *Cranial Radiological Analysis for Neuro-hemorrhage Id
 2. **Skor AUC Pasien (`patient_score_top3mean`)**: Rata-rata dari 3 skor model `any` tertinggi pada seri.
 3. **Seri Pendek (`n_slices < MIN_RUN`)**: Keputusan tingkat pasien tidak diterbitkan (`TIDAK DAPAT DINILAI`), kartu agregasi disembunyikan, hanya skor per slice yang ditampilkan.
 4. **Heuristik Urgensi (`CRITICAL_PEAK_SCORE = 0.70`)**: Heuristik tampilan semata (belum divalidasi klinis).
-5. **Manajemen Hook Grad-CAM**: Forward & backward hook pada `conv_head` dilepas di blok `finally` pada setiap pemanggilan `generate()` agar tidak menumpuk pada model yang di-cache `@st.cache_resource`.
+5. **Manajemen Hook & Lokalisasi Grad-CAM**: Forward hook pada `bn2` (pasca-BatchNorm + pasca-SiLU tepat sebelum `global_pool`) dilepas di blok `finally` pada setiap pemanggilan `generate()` agar tidak menumpuk pada model yang di-cache `@st.cache_resource`, dan visualisasi heatmap dibatasi pada kontur kranium (`compute_cranial_mask`) agar fokus tidak bocor ke area udara luar.
+6. **Kecepatan Pemutaran Cine Viewer**: Dropdown kecepatan cine di `src/dicom_viewer.py` menyediakan opsi `1, 2, 3, 5, 10, 15, 30 fps` dengan default `3 fps` agar dokter dapat meninjau pergeseran antar-slice CT kepala secara lebih lambat dan teliti.

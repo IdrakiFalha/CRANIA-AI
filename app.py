@@ -16,8 +16,25 @@ import torch
 from PIL import Image
 
 from src.config_loader import load_head_config
+import src.dicom_viewer as _dicom_viewer_mod
+import src.gradcam as _gradcam_mod
+import src.i18n as _i18n_mod
+
+if not hasattr(_dicom_viewer_mod, "CINE_FPS_OPTIONS"):
+    _dicom_viewer_mod = importlib.reload(_dicom_viewer_mod)
+if not hasattr(_gradcam_mod, "compute_cranial_mask"):
+    _gradcam_mod = importlib.reload(_gradcam_mod)
+if "gradcam_target_any" not in _i18n_mod.TRANSLATIONS.get("id", {}):
+    _i18n_mod = importlib.reload(_i18n_mod)
+
 from src.dicom_viewer import render_client_dicom_viewer
-from src.gradcam import GradCAM, render_slice_overlay_layer, select_head_gradcam_class
+
+from src.gradcam import (
+    GradCAM,
+    compute_cranial_mask,
+    render_slice_overlay_layer,
+    select_head_gradcam_class,
+)
 from src.i18n import APP_EXPANSION, APP_NAME, t
 from src.inference import DEFAULT_MIN_RUN, aggregate_head_results, analyze_head_series
 from src.model_loader import load_head_model
@@ -627,10 +644,10 @@ with col_stage:
         ) or win_options[0]
 
     with tb3:
+        any_target_lbl = t(lang, "gradcam_target_any")
         auto_target_lbl = t(lang, "gradcam_target_auto")
-        target_options = [auto_target_lbl] + [
-            "Any" if lbl == "any" else lbl.capitalize() for lbl in config["labels"]
-        ]
+        subtype_labels = [lbl.capitalize() for lbl in config["labels"] if lbl != "any"]
+        target_options = [any_target_lbl, auto_target_lbl] + subtype_labels
         if st.session_state.pending_gradcam_target in target_options:
             st.session_state["toolbar_gradcam_target_sel"] = st.session_state.pending_gradcam_target
             st.session_state.pending_gradcam_target = None
@@ -699,14 +716,19 @@ with col_stage:
     client_overlays: Dict[int, str] = {}
     need_overlays = (view_mode_code != "orig") or (layout_mode == "1x2")
     effective_layer_mode = "target" if (view_mode_code == "orig" and layout_mode == "1x2") else view_mode_code
-    manual_target_cls = (
-        None
-        if chosen_gradcam_target == auto_target_lbl
-        else config["labels"].index(chosen_gradcam_target.lower())
-    )
+    if chosen_gradcam_target == auto_target_lbl:
+        manual_target_cls = None
+    elif chosen_gradcam_target == any_target_lbl:
+        manual_target_cls = config["labels"].index("any")
+    else:
+        manual_target_cls = config["labels"].index(chosen_gradcam_target.lower())
 
     if need_overlays:
-        heatmaps_cache: Dict[Tuple[int, int], np.ndarray] = analysis_out.setdefault("heatmaps_cache", {})
+        heatmaps_cache: Dict[Tuple[str, int, int], np.ndarray] = analysis_out.setdefault(
+            "heatmaps_cache", {}
+        )
+        cranial_masks_cache: Dict[int, Any] = analysis_out.setdefault("cranial_masks_cache", {})
+        flip_h_cfg = bool(config.get("flip_horizontal", False))
         top_pos_indices = [
             idx for idx in results["sorted_indices"] if score_timeline[idx] >= slice_thresh
         ][:30]
@@ -718,11 +740,19 @@ with col_stage:
                 cls_idx = manual_target_cls
             else:
                 cls_idx, _ = select_head_gradcam_class(probs[p_idx], config)
-            hm_key = (p_idx, cls_idx)
+            hm_key = ("bn2_v1", p_idx, cls_idx)
             if hm_key not in heatmaps_cache:
                 p_tensor = torch.from_numpy(tensors_list[p_idx]).unsqueeze(0)
                 heatmaps_cache[hm_key] = gradcam_engine.generate(p_tensor, class_idx=cls_idx)
             p_heat = heatmaps_cache[hm_key]
+            if p_idx not in cranial_masks_cache:
+                hu_arr = slices_data[p_idx].get("hu") if slices_data[p_idx].get("is_dicom") else None
+                cranial_masks_cache[p_idx] = compute_cranial_mask(
+                    display_images[p_idx],
+                    hu=hu_arr,
+                    flip_h=flip_h_cfg,
+                )
+            p_cranial_mask = cranial_masks_cache[p_idx]
             p_base = (
                 np.stack([display_images[p_idx][..., win_ch]] * 3, axis=-1)
                 if win_ch >= 0
@@ -733,6 +763,7 @@ with col_stage:
                 p_heat,
                 mode=effective_layer_mode,
                 alpha=heatmap_alpha,
+                cranial_mask=p_cranial_mask,
             )
             client_overlays[p_idx] = img_to_b64(layer_rgb, fmt="JPEG")
 

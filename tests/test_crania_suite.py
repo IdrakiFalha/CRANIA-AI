@@ -25,7 +25,21 @@ import torch
 from pydicom.dataset import Dataset, FileDataset
 
 from src.config_loader import load_head_config
-from src.gradcam import GradCAM, render_slice_overlay_layer, select_head_gradcam_class
+from src.dicom_viewer import (
+    CINE_FPS_OPTIONS,
+    DEFAULT_CINE_FPS,
+    _VIEWER_HTML,
+    _VIEWER_JS,
+)
+from src.gradcam import (
+    GradCAM,
+    apply_cranial_mask,
+    compute_cranial_mask,
+    draw_surgical_target,
+    find_target_layer,
+    render_slice_overlay_layer,
+    select_head_gradcam_class,
+)
 from src.inference import (
     DEFAULT_MIN_RUN,
     aggregate_head_results,
@@ -514,3 +528,67 @@ def test_brand_logo_asset():
     assert 'class="report-logo"' in html_text
     assert 'width="40" height="40"' in html_text
     assert logo_uri in html_text
+
+
+def test_gradcam_bn2_and_cranial_mask():
+    """Verify EfficientNet-B0 Grad-CAM hooks post-SiLU bn2 and keeps focus inside cranium."""
+    model, _ = load_head_model("triase")
+    assert find_target_layer(model) is model.bn2
+
+    # Build synthetic head CT (cranium ellipse HU=+40 inside air HU=-1000 + detached CT table arc)
+    hu = np.full((224, 224), -1000.0, dtype=np.float32)
+    yy, xx = np.ogrid[:224, :224]
+    cranium_ellipse = ((xx - 112) / 56.0) ** 2 + ((yy - 108) / 68.0) ** 2 <= 1.0
+    hu[cranium_ellipse] = 45.0
+    # Internal air sinus hole inside cranium should be filled by cranial mask
+    sinus_hole = ((xx - 112) / 8.0) ** 2 + ((yy - 64) / 6.0) ** 2 <= 1.0
+    hu[sinus_hole] = -900.0
+    # Detached CT table bar at bottom should be excluded
+    hu[206:212, 40:184] = 100.0
+
+    disp = np.zeros((224, 224, 3), dtype=np.float32)
+    disp[cranium_ellipse] = 0.5
+    disp[206:212, 40:184] = 0.7
+
+    mask = compute_cranial_mask(disp, hu=hu)
+    assert mask is not None
+    assert mask[108, 112] == 1  # brain interior kept
+    assert mask[64, 112] == 1   # internal sinus hole filled
+    assert mask[10, 10] == 0    # outside air excluded
+    assert mask[209, 112] == 0  # detached CT table excluded
+
+    # Construct raw heatmap whose strongest peak is in outside air, weaker peak inside brain
+    raw_hm = np.zeros((224, 224), dtype=np.float32)
+    raw_hm[0:30, 190:224] = 1.0      # fake corner spike outside skull
+    raw_hm[92:112, 86:106] = 0.35    # real focus inside right frontal lobe
+
+    masked_hm = apply_cranial_mask(raw_hm, mask)
+    assert float(masked_hm[mask == 0].max()) == 0.0
+    assert np.isclose(float(masked_hm[100, 96]), 1.0, atol=1e-5)
+
+    annotated, pt = draw_surgical_target(
+        (disp * 255).astype(np.uint8),
+        raw_hm,
+        min_activation=0.25,
+        cranial_mask=mask,
+    )
+    assert pt is not None
+    px, py = pt
+    assert mask[py, px] == 1, f"Crosshair mendarat di luar kranium: ({px}, {py})"
+    assert annotated.shape == (224, 224, 3)
+
+
+def test_cine_viewer_fps_options():
+    """Verify slow clinical cine speeds (including 3 fps default) are present in viewer HTML & JS."""
+    assert 3 in CINE_FPS_OPTIONS
+    assert DEFAULT_CINE_FPS == 3
+    assert CINE_FPS_OPTIONS == (1, 2, 3, 5, 10, 15, 30)
+
+    for fps in CINE_FPS_OPTIONS:
+        assert f'value="{fps}"' in _VIEWER_HTML
+        assert f">{fps} fps</option>" in _VIEWER_HTML
+
+    assert '<option value="3" selected>3 fps</option>' in _VIEWER_HTML
+    assert "fps: 3," in _VIEWER_JS
+    assert "__FPS_OPTIONS__" not in _VIEWER_HTML
+    assert "__DEFAULT_CINE_FPS__" not in _VIEWER_JS

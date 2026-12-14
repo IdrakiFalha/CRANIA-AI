@@ -27,6 +27,10 @@ Dashboard ini diselaraskan dengan pipeline training dan evaluasi kami menggunaka
 - **Router Khusus Kepala:**
   - Seri dengan kata kunci anatomi non-kepala (tanpa kata kunci kepala) **diblokir dari inferensi AI** dan hanya menampilkan citra mentah.
   - Seri dengan metadata kosong (umum pada DICOM RSNA anonim) atau campuran (mis. *"HEAD AND NECK"*) diperlakukan sebagai `ambigu`: analisis tetap berjalan disertai peringatan netral.
+- **Lokalisasi Fokus Grad-CAM (`bn2` + Masking Kontur Kranium):**
+  - Grad-CAM mengambil aktivasi pasca-BatchNorm/SiLU (`bn2`, `7×7`) dengan default target **`Any`** (tetap menyediakan opsi `Otomatis (subtipe tertinggi)` dan subtipe spesifik di menu Opsi), disertai masking kontur kranium (`HU > -300` untuk DICOM) agar sorotan dan crosshair tetap di dalam kepala.
+- **CT Cine Viewer Sisi Klien:**
+  - Mendukung kecepatan pemutaran **`1, 2, 3, 5, 10, 15, 30 fps`** (default **`3 fps`** untuk pembacaan klinis yang lebih teliti), zoom/pan, kaliper `Ukur mm`, pintasan keyboard, dan sinkronisasi 2-arah.
 
 ---
 

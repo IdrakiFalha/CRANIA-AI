@@ -7,6 +7,21 @@ via monotonic client nonces and Python sync sequence counters.
 from typing import Any, Dict, List, Optional, Tuple
 import streamlit.components.v2 as ccv2
 
+CINE_FPS_OPTIONS: Tuple[int, ...] = (1, 2, 3, 5, 10, 15, 30)
+DEFAULT_CINE_FPS: int = 3
+
+
+def _build_fps_options_html(
+    options: Tuple[int, ...] = CINE_FPS_OPTIONS,
+    default_fps: int = DEFAULT_CINE_FPS,
+) -> str:
+    rows = []
+    for fps in options:
+        selected_attr = " selected" if fps == default_fps else ""
+        rows.append(f'            <option value="{fps}"{selected_attr}>{fps} fps</option>')
+    return "\n".join(rows)
+
+
 _VIEWER_HTML = """
 <div id="crania-cine-wrapper" class="cine-container" tabindex="0">
     <div id="crania-toolbar" class="cine-toolbar">
@@ -51,11 +66,8 @@ _VIEWER_HTML = """
         <button id="btn-prev" class="cine-bar-btn" title="Slice Sebelumnya (←)">◀</button>
         <button id="btn-play" class="cine-bar-btn" title="Putar / Jeda Cine (Spasi)">▶</button>
         <button id="btn-next" class="cine-bar-btn" title="Slice Berikutnya (→)">▶|</button>
-        <select id="select-fps" class="cine-select" title="Kecepatan Cine">
-            <option value="5">5 fps</option>
-            <option value="10" selected>10 fps</option>
-            <option value="15">15 fps</option>
-            <option value="30">30 fps</option>
+        <select id="select-fps" class="cine-select" title="Kecepatan Cine (fps)" aria-label="Kecepatan pemutaran cine (fps)">
+__FPS_OPTIONS__
         </select>
         <input type="range" id="cine-slider" class="cine-slider" min="0" max="0" value="0" />
         <span id="cine-counter" class="cine-counter">Slice 1 / 1</span>
@@ -66,7 +78,7 @@ _VIEWER_HTML = """
     <!-- Live Client Status / Gating Line -->
     <div id="cine-live-note" class="cine-live-note"></div>
 </div>
-"""
+""".replace("__FPS_OPTIONS__", _build_fps_options_html())
 
 _VIEWER_CSS = """
 .cine-container {
@@ -320,6 +332,7 @@ _VIEWER_CSS = """
     border-radius: 6px;
     padding: 4px 7px;
     font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
     cursor: pointer;
 }
 
@@ -467,7 +480,7 @@ export default function (component) {
             nonceCounter: 0,
             isPlaying: false,
             playInterval: null,
-            fps: 10,
+            fps: __DEFAULT_CINE_FPS__,
             zoomLevel: 1.0,
             panX: 0,
             panY: 0,
@@ -541,6 +554,9 @@ export default function (component) {
 
     slider.max = totalSlices - 1;
     btnInvert.disabled = !data.isGrayscale;
+    if (selectFps && selectFps.value !== String(st.fps)) {
+        selectFps.value = String(st.fps);
+    }
 
     function emitSliceChange(idx, immediate = false) {
         clearTimeout(st.debounceTimer);
@@ -757,7 +773,7 @@ export default function (component) {
                 const len = (st.data.slices || []).length;
                 if (len === 0) return;
                 renderSlice((st.currentIndex + 1) % len);
-            }, 1000 / st.fps);
+            }, Math.round(1000 / st.fps));
         }
     }
 
@@ -794,14 +810,15 @@ export default function (component) {
         }
 
         selectFps.onchange = (e) => {
-            st.fps = parseInt(e.target.value, 10) || 10;
+            const parsed = parseInt(e.target.value, 10);
+            st.fps = Number.isFinite(parsed) && parsed > 0 ? parsed : __DEFAULT_CINE_FPS__;
             if (st.isPlaying) {
                 clearInterval(st.playInterval);
                 st.playInterval = setInterval(() => {
                     const len = (st.data.slices || []).length;
                     if (len === 0) return;
                     st.renderSlice((st.currentIndex + 1) % len);
-                }, 1000 / st.fps);
+                }, Math.round(1000 / st.fps));
             }
         };
 
@@ -987,7 +1004,7 @@ export default function (component) {
 
     renderSlice(st.currentIndex);
 }
-"""
+""".replace("__DEFAULT_CINE_FPS__", str(DEFAULT_CINE_FPS))
 
 _DICOM_CINE_COMPONENT = ccv2.component(
     "crania_dicom_cine_viewer",

@@ -12,7 +12,15 @@ from .model_loader import MODEL_INFERENCE_LOCK
 
 
 def find_target_layer(model: nn.Module) -> nn.Module:
-    """Automatically find the last convolutional layer before pooling."""
+    """Find the final post-activation spatial feature layer before global pooling.
+
+    For timm EfficientNet-B0, `bn2` (BatchNormAct2d with SiLU) sits directly
+    before `global_pool -> classifier`. Hooking `bn2` rather than pre-activation
+    `conv_head` prevents negative pre-SiLU air activations from creating spurious
+    background glow outside the cranium.
+    """
+    if hasattr(model, "bn2") and isinstance(model.bn2, nn.Module):
+        return model.bn2
     if hasattr(model, "conv_head") and isinstance(model.conv_head, nn.Conv2d):
         return model.conv_head
 
@@ -23,6 +31,74 @@ def find_target_layer(model: nn.Module) -> nn.Module:
     if last_conv is None:
         raise ValueError("Tidak ditemukan layer konvolusi (Conv2d) pada model.")
     return last_conv
+
+
+def compute_cranial_mask(
+    display_rgb: np.ndarray,
+    hu: Optional[np.ndarray] = None,
+    flip_h: bool = False,
+) -> Optional[np.ndarray]:
+    """Build a binary mask (uint8 0/1) of the cranial/head contour at display resolution.
+
+    Excludes external air and detached CT table arcs while keeping internal
+    sinuses, ventricles, and peripheral subdural/epidural margins filled.
+    Returns None for synthetic blank or uniform images so unit tests stay untouched.
+    """
+    h, w = int(display_rgb.shape[0]), int(display_rgb.shape[1])
+
+    if hu is not None and hu.ndim == 2:
+        fg_src = (hu > -300.0).astype(np.uint8)
+        fg = cv2.resize(fg_src, (w, h), interpolation=cv2.INTER_NEAREST)
+        if flip_h:
+            fg = np.fliplr(fg)
+    else:
+        disp = display_rgb.astype(np.float32)
+        if disp.max() > 1.0:
+            disp = disp / 255.0
+        fg = (np.max(disp, axis=2) > 0.06).astype(np.uint8)
+
+    open_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    opened = cv2.morphologyEx(fg, cv2.MORPH_OPEN, open_kernel)
+
+    contours, _ = cv2.findContours(opened, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        contours, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+
+    largest = max(contours, key=cv2.contourArea)
+    area = float(cv2.contourArea(largest))
+    img_area = float(h * w)
+    if area < 0.015 * img_area or area > 0.96 * img_area:
+        return None
+
+    mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.drawContours(mask, [largest], -1, 1, thickness=-1)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, open_kernel)
+    return mask
+
+
+def apply_cranial_mask(
+    heatmap: np.ndarray,
+    cranial_mask: Optional[np.ndarray],
+) -> np.ndarray:
+    """Zero out Grad-CAM activation outside the cranium and re-normalize inside."""
+    if cranial_mask is None:
+        return np.clip(heatmap.astype(np.float32), 0.0, 1.0)
+
+    mask_f = (cranial_mask > 0).astype(np.float32)
+    if mask_f.shape != heatmap.shape[:2]:
+        mask_f = cv2.resize(
+            mask_f,
+            (heatmap.shape[1], heatmap.shape[0]),
+            interpolation=cv2.INTER_NEAREST,
+        )
+
+    masked = np.clip(heatmap.astype(np.float32), 0.0, 1.0) * mask_f
+    max_val = float(np.max(masked))
+    if max_val > 1e-6:
+        masked = masked / max_val
+    return np.clip(masked, 0.0, 1.0)
 
 
 def select_head_gradcam_class(
@@ -135,6 +211,7 @@ def overlay_gradcam(
     heatmap: np.ndarray,
     alpha: float = 0.55,
     colormap: int = cv2.COLORMAP_JET,
+    cranial_mask: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Overlay Grad-CAM heatmap on top of display RGB image."""
     if display_rgb.max() <= 1.0:
@@ -142,10 +219,20 @@ def overlay_gradcam(
     else:
         base_uint8 = display_rgb.astype(np.uint8)
 
-    heat_mask = (heatmap >= 0.15).astype(np.float32)
+    eff_heatmap = apply_cranial_mask(heatmap, cranial_mask)
+    heat_mask = (eff_heatmap >= 0.15).astype(np.float32)
     heat_smooth = cv2.GaussianBlur(heat_mask, (11, 11), 0)
+    if cranial_mask is not None:
+        mask_f = (cranial_mask > 0).astype(np.float32)
+        if mask_f.shape != heat_smooth.shape:
+            mask_f = cv2.resize(
+                mask_f,
+                (heat_smooth.shape[1], heat_smooth.shape[0]),
+                interpolation=cv2.INTER_NEAREST,
+            )
+        heat_smooth = heat_smooth * mask_f
 
-    heatmap_uint8 = (heatmap * 255).astype(np.uint8)
+    heatmap_uint8 = (eff_heatmap * 255).astype(np.uint8)
     colored_bgr = cv2.applyColorMap(heatmap_uint8, colormap)
     colored_rgb = cv2.cvtColor(colored_bgr, cv2.COLOR_BGR2RGB)
 
@@ -161,13 +248,45 @@ def draw_surgical_target(
     img_rgb: np.ndarray,
     heatmap: np.ndarray,
     min_activation: float = 0.3,
+    cranial_mask: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, Optional[Tuple[int, int]]]:
-    """Draw localization crosshair marker over the maximum activation focus."""
+    """Draw localization crosshair marker over the maximum activation focus inside cranium."""
     out = img_rgb.copy()
-    if heatmap is None or np.max(heatmap) < min_activation:
+    if heatmap is None:
         return out, None
 
-    max_y, max_x = np.unravel_index(np.argmax(heatmap), heatmap.shape)
+    eff_heatmap = apply_cranial_mask(heatmap, cranial_mask)
+    if np.max(eff_heatmap) < min_activation:
+        return out, None
+
+    search_map = eff_heatmap
+    if cranial_mask is not None:
+        mask_u8 = (cranial_mask > 0).astype(np.uint8)
+        if mask_u8.shape != eff_heatmap.shape[:2]:
+            mask_u8 = cv2.resize(
+                mask_u8,
+                (eff_heatmap.shape[1], eff_heatmap.shape[0]),
+                interpolation=cv2.INTER_NEAREST,
+            )
+        # Inset interior mask (~6px from outer scalp/border) so crosshair sits inside the skull
+        inset_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
+        inner_mask = cv2.erode(
+            mask_u8,
+            inset_kernel,
+            iterations=1,
+            borderType=cv2.BORDER_CONSTANT,
+            borderValue=0,
+        )
+        inner_map = eff_heatmap * inner_mask.astype(np.float32)
+        if float(np.max(inner_map)) >= min_activation:
+            search_map = inner_map
+        else:
+            search_map = eff_heatmap * mask_u8.astype(np.float32)
+
+    if float(np.max(search_map)) < min_activation:
+        return out, None
+
+    max_y, max_x = np.unravel_index(np.argmax(search_map), search_map.shape)
 
     cv2.circle(out, (int(max_x), int(max_y)), 22, (0, 229, 255), 1, cv2.LINE_AA)
     cv2.circle(out, (int(max_x), int(max_y)), 14, (255, 40, 40), 2, cv2.LINE_AA)
@@ -186,6 +305,7 @@ def render_slice_overlay_layer(
     heatmap: np.ndarray,
     mode: str = "target",
     alpha: float = 0.55,
+    cranial_mask: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Render the exact uint8 RGB layer requested by the active viewer mode.
 
@@ -202,15 +322,31 @@ def render_slice_overlay_layer(
 
     if mode == "orig":
         return orig_u8
-    if mode == "heatmap":
-        hm_u8 = (np.clip(heatmap, 0.0, 1.0) * 255.0).astype(np.uint8)
-        hm_bgr = cv2.applyColorMap(hm_u8, cv2.COLORMAP_JET)
-        return cv2.cvtColor(hm_bgr, cv2.COLOR_BGR2RGB)
 
-    blended = overlay_gradcam(base_display_img, heatmap, alpha=float(np.clip(alpha, 0.0, 1.0)))
+    eff_heatmap = apply_cranial_mask(heatmap, cranial_mask)
+    if mode == "heatmap":
+        hm_u8 = (np.clip(eff_heatmap, 0.0, 1.0) * 255.0).astype(np.uint8)
+        hm_bgr = cv2.applyColorMap(hm_u8, cv2.COLORMAP_JET)
+        hm_rgb = cv2.cvtColor(hm_bgr, cv2.COLOR_BGR2RGB)
+        if cranial_mask is not None:
+            mask_3 = (cranial_mask > 0)[..., np.newaxis]
+            hm_rgb = np.where(mask_3, hm_rgb, 0).astype(np.uint8)
+        return hm_rgb
+
+    blended = overlay_gradcam(
+        base_display_img,
+        eff_heatmap,
+        alpha=float(np.clip(alpha, 0.0, 1.0)),
+        cranial_mask=cranial_mask,
+    )
     if mode == "gradcam":
         return blended
 
-    annotated, _ = draw_surgical_target(blended, heatmap, min_activation=0.25)
+    annotated, _ = draw_surgical_target(
+        blended,
+        eff_heatmap,
+        min_activation=0.25,
+        cranial_mask=cranial_mask,
+    )
     return annotated
 
